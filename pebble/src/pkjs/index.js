@@ -221,6 +221,161 @@ function computeDerivedLog(habit, sourceHabit, evalDate) {
   return { value: 0, completed: false };
 }
 
+// Sorts habits so derived habits appear immediately below their source habit.
+// Non-derived habits are sorted alphabetically. Each source habit is followed
+// by its derived children (also alphabetically). Derived habits whose source
+// is not in the group fall at the end.
+function sortHabitsWithDerivedBelow(habits) {
+  var roots = habits.filter(function (h) {
+    return !h.derivedFrom;
+  }).sort(function (a, b) {
+    return a.title.localeCompare(b.title);
+  });
+  var derived = habits.filter(function (h) {
+    return !!h.derivedFrom;
+  });
+
+  var result = [];
+  for (var i = 0; i < roots.length; i++) {
+    var root = roots[i];
+    result.push(root);
+    var children = derived.filter(function (d) {
+      return d.derivedFrom === root.id;
+    }).sort(function (a, b) {
+      return a.title.localeCompare(b.title);
+    });
+    for (var c = 0; c < children.length; c++) {
+      result.push(children[c]);
+    }
+  }
+
+  // Derived habits whose source is not in this group (e.g. archived or cross-type) go at the end
+  var placed = {};
+  for (var j = 0; j < result.length; j++) {
+    placed[result[j].id] = true;
+  }
+  var orphans = derived.filter(function (d) {
+    return !placed[d.id];
+  }).sort(function (a, b) {
+    return a.title.localeCompare(b.title);
+  });
+  for (var k = 0; k < orphans.length; k++) {
+    result.push(orphans[k]);
+  }
+
+  return result;
+}
+
+function parseFirestoreHabits(responseText, evalDate) {
+  var data = JSON.parse(responseText);
+  var docs = data.documents || [];
+  var rawHabitList = [];
+  var rawHabitsMap = {};
+  var dateToEval = evalDate || new Date();
+
+  for (var i = 0; i < docs.length; i++) {
+    var fields = docs[i].fields || {};
+    var isArchived = fields.archived && fields.archived.booleanValue;
+    if (isArchived) continue;
+
+    var docName = docs[i].name || '';
+    var habitId = docName.split('/').pop();
+    var title = fields.title ? fields.title.stringValue : 'Habit';
+    var rawType = fields.type ? fields.type.stringValue : 'daily';
+    var typeNum = (rawType === 'weekly') ? 1 : ((rawType === 'monthly') ? 2 : 0);
+    var targetCount = fields.targetCount ? parseInt(fields.targetCount.integerValue || fields.targetCount.doubleValue || 1, 10) : 1;
+    var derivedFromId = (fields.derivedFrom && fields.derivedFrom.stringValue) ? fields.derivedFrom.stringValue : null;
+
+    var increments = '1';
+    if (fields.increments && fields.increments.arrayValue && fields.increments.arrayValue.values) {
+      var incArr = fields.increments.arrayValue.values.map(function (v) {
+        return v.integerValue || v.stringValue || '1';
+      });
+      increments = incArr.join(',');
+    }
+
+    var parsedLogs = {};
+    if (fields.logs && fields.logs.mapValue && fields.logs.mapValue.fields) {
+      var logMap = fields.logs.mapValue.fields;
+      for (var k in logMap) {
+        if (logMap.hasOwnProperty(k) && logMap[k].mapValue && logMap[k].mapValue.fields) {
+          var lf = logMap[k].mapValue.fields;
+          parsedLogs[k] = {
+            value: parseInt((lf.value && (lf.value.integerValue || lf.value.doubleValue)) || 0, 10),
+            completed: (lf.completed && lf.completed.booleanValue) ? true : false
+          };
+        }
+      }
+    }
+
+    var habitObj = {
+      id: habitId,
+      title: title,
+      rawType: rawType,
+      typeNum: typeNum,
+      targetCount: targetCount,
+      derivedFrom: derivedFromId,
+      increments: increments,
+      parsedLogs: parsedLogs
+    };
+
+    rawHabitList.push(habitObj);
+    rawHabitsMap[habitId] = habitObj;
+  }
+
+  // Sort habits to match webapp and WearOS: daily, weekly, monthly
+  // Each type group has root habits sorted alphabetically, followed immediately
+  // by their derived children, and any orphan derived habits at the end.
+  var dailyHabits = sortHabitsWithDerivedBelow(rawHabitList.filter(function (h) {
+    return h.rawType === 'daily';
+  }));
+  var weeklyHabits = sortHabitsWithDerivedBelow(rawHabitList.filter(function (h) {
+    return h.rawType === 'weekly';
+  }));
+  var monthlyHabits = sortHabitsWithDerivedBelow(rawHabitList.filter(function (h) {
+    return h.rawType === 'monthly';
+  }));
+  var otherHabits = rawHabitList.filter(function (h) {
+    return h.rawType !== 'daily' && h.rawType !== 'weekly' && h.rawType !== 'monthly';
+  });
+
+  var sortedHabitList = dailyHabits.concat(weeklyHabits, monthlyHabits, otherHabits);
+
+  var habitsToSend = [];
+  for (var j = 0; j < sortedHabitList.length; j++) {
+    var h = sortedHabitList[j];
+    var curVal = 0;
+    var isComp = false;
+
+    if (h.derivedFrom) {
+      var sourceHabit = rawHabitsMap[h.derivedFrom];
+      var derivedResult = computeDerivedLog(h, sourceHabit, dateToEval);
+      curVal = derivedResult.value;
+      isComp = derivedResult.completed;
+    } else {
+      var periodKey = getPeriodKey(dateToEval, h.typeNum);
+      var log = h.parsedLogs[periodKey];
+      if (log) {
+        curVal = log.value;
+        isComp = log.completed;
+      }
+    }
+
+    habitsToSend.push({
+      id: h.id,
+      title: h.title,
+      type: h.typeNum,
+      target: h.targetCount,
+      value: curVal,
+      completed: isComp ? 1 : 0,
+      derived: h.derivedFrom ? 1 : 0,
+      increments: h.increments
+    });
+  }
+
+  return habitsToSend;
+}
+
 function fetchHabitsFromFirestore(userId, idToken, targetDate) {
   var url = FIRESTORE_BASE + encodeURIComponent(userId) + '/habits?pageSize=100';
   var xhr = new XMLHttpRequest();
@@ -232,94 +387,8 @@ function fetchHabitsFromFirestore(userId, idToken, targetDate) {
   xhr.onload = function () {
     if (xhr.status >= 200 && xhr.status < 300) {
       try {
-        var data = JSON.parse(xhr.responseText);
-        var docs = data.documents || [];
-        var rawHabitList = [];
-        var rawHabitsMap = {};
-
         var evalDate = targetDate || new Date();
-
-        for (var i = 0; i < docs.length; i++) {
-          var fields = docs[i].fields || {};
-          var isArchived = fields.archived && fields.archived.booleanValue;
-          if (isArchived) continue;
-
-          var docName = docs[i].name || '';
-          var habitId = docName.split('/').pop();
-          var title = fields.title ? fields.title.stringValue : 'Habit';
-          var rawType = fields.type ? fields.type.stringValue : 'daily';
-          var typeNum = (rawType === 'weekly') ? 1 : ((rawType === 'monthly') ? 2 : 0);
-          var targetCount = fields.targetCount ? parseInt(fields.targetCount.integerValue || fields.targetCount.doubleValue || 1, 10) : 1;
-          var derivedFromId = (fields.derivedFrom && fields.derivedFrom.stringValue) ? fields.derivedFrom.stringValue : null;
-
-          var increments = '1';
-          if (fields.increments && fields.increments.arrayValue && fields.increments.arrayValue.values) {
-            var incArr = fields.increments.arrayValue.values.map(function (v) {
-              return v.integerValue || v.stringValue || '1';
-            });
-            increments = incArr.join(',');
-          }
-
-          var parsedLogs = {};
-          if (fields.logs && fields.logs.mapValue && fields.logs.mapValue.fields) {
-            var logMap = fields.logs.mapValue.fields;
-            for (var k in logMap) {
-              if (logMap.hasOwnProperty(k) && logMap[k].mapValue && logMap[k].mapValue.fields) {
-                var lf = logMap[k].mapValue.fields;
-                parsedLogs[k] = {
-                  value: parseInt((lf.value && (lf.value.integerValue || lf.value.doubleValue)) || 0, 10),
-                  completed: (lf.completed && lf.completed.booleanValue) ? true : false
-                };
-              }
-            }
-          }
-
-          var habitObj = {
-            id: habitId,
-            title: title,
-            rawType: rawType,
-            typeNum: typeNum,
-            targetCount: targetCount,
-            derivedFrom: derivedFromId,
-            increments: increments,
-            parsedLogs: parsedLogs
-          };
-
-          rawHabitList.push(habitObj);
-          rawHabitsMap[habitId] = habitObj;
-        }
-
-        var habitsToSend = [];
-        for (var j = 0; j < rawHabitList.length; j++) {
-          var h = rawHabitList[j];
-          var curVal = 0;
-          var isComp = false;
-
-          if (h.derivedFrom) {
-            var sourceHabit = rawHabitsMap[h.derivedFrom];
-            var derivedResult = computeDerivedLog(h, sourceHabit, evalDate);
-            curVal = derivedResult.value;
-            isComp = derivedResult.completed;
-          } else {
-            var periodKey = getPeriodKey(evalDate, h.typeNum);
-            var log = h.parsedLogs[periodKey];
-            if (log) {
-              curVal = log.value;
-              isComp = log.completed;
-            }
-          }
-
-          habitsToSend.push({
-            id: h.id,
-            title: h.title,
-            type: h.typeNum,
-            target: h.targetCount,
-            value: curVal,
-            completed: isComp ? 1 : 0,
-            derived: h.derivedFrom ? 1 : 0,
-            increments: h.increments
-          });
-        }
+        var habitsToSend = parseFirestoreHabits(xhr.responseText, evalDate);
 
         if (habitsToSend.length > 0) {
           sendHabitsToWatch(habitsToSend, 0);
@@ -342,6 +411,85 @@ function fetchHabitsFromFirestore(userId, idToken, targetDate) {
   };
 
   xhr.send();
+}
+
+function sendReminderResultToWatch(count, retriesLeft) {
+  var left = (typeof retriesLeft === 'number') ? retriesLeft : 2;
+  Pebble.sendAppMessage({ ReminderResult: count }, function () {
+    console.log('Sent ReminderResult=' + count + ' to watch');
+  }, function (e) {
+    console.error('Failed to send ReminderResult:', JSON.stringify(e));
+    if (left > 0) {
+      setTimeout(function () {
+        sendReminderResultToWatch(count, left - 1);
+      }, 500);
+    }
+  });
+}
+
+function sendReminderConfigToWatch(cfg, doneCallback) {
+  var dict = {
+    ReminderEnabled: cfg.reminderEnabled ? 1 : 0,
+    ReminderHour: (typeof cfg.reminderHour === 'number') ? cfg.reminderHour : 9,
+    ReminderMinute: (typeof cfg.reminderMinute === 'number') ? cfg.reminderMinute : 0
+  };
+  Pebble.sendAppMessage(dict, function () {
+    if (doneCallback) doneCallback();
+  }, function (e) {
+    console.error('Failed to send ReminderConfig:', JSON.stringify(e));
+    setTimeout(function () {
+      Pebble.sendAppMessage(dict, function () {
+        if (doneCallback) doneCallback();
+      }, function () {
+        if (doneCallback) doneCallback();
+      });
+    }, 500);
+  });
+}
+
+function checkReminderFromFirestore() {
+  getValidToken(function (userId, idToken) {
+    if (!userId || !idToken) {
+      console.log('Reminder check skipped: user not authenticated');
+      sendReminderResultToWatch(-1, 2);
+      return;
+    }
+
+    var url = FIRESTORE_BASE + encodeURIComponent(userId) + '/habits?pageSize=100';
+    var xhr = new XMLHttpRequest();
+    xhr.open('GET', url, true);
+    xhr.setRequestHeader('Authorization', 'Bearer ' + idToken);
+
+    xhr.onload = function () {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          var habits = parseFirestoreHabits(xhr.responseText, new Date());
+          var incompleteCount = 0;
+          for (var i = 0; i < habits.length; i++) {
+            var h = habits[i];
+            if (h.type === 0 && h.target > 0 && !h.completed) {
+              incompleteCount++;
+            }
+          }
+          console.log('Reminder check: ' + incompleteCount + ' incomplete daily habits');
+          sendReminderResultToWatch(incompleteCount, 2);
+          return;
+        } catch (err) {
+          console.error('Reminder check parse error:', err);
+        }
+      } else {
+        console.error('Reminder check HTTP error:', xhr.status);
+      }
+      sendReminderResultToWatch(-1, 2);
+    };
+
+    xhr.onerror = function () {
+      console.error('Reminder check network error');
+      sendReminderResultToWatch(-1, 2);
+    };
+
+    xhr.send();
+  });
 }
 
 function updateFirestoreLog(habitId, value, targetCount, type, periodKey) {
@@ -387,11 +535,13 @@ function updateFirestoreLog(habitId, value, targetCount, type, periodKey) {
         syncHabits(s_currentDayOffset);
       } else {
         console.error('Failed to update habit on Firestore: ' + xhr.status + ' ' + xhr.responseText);
+        Pebble.sendAppMessage({ SyncStatus: -2 });
       }
     };
 
     xhr.onerror = function () {
       console.error('Network error while updating habit on Firestore');
+      Pebble.sendAppMessage({ SyncStatus: -2 });
     };
 
     xhr.send(JSON.stringify(payload));
@@ -442,11 +592,35 @@ Pebble.addEventListener('appmessage', function (e) {
       dict.UpdatePeriodKey || getPeriodKey(new Date(), dict.UpdateType || 0)
     );
   }
+
+  if (dict.CheckReminder !== undefined) {
+    checkReminderFromFirestore();
+  }
+
+  if (dict.ReminderEnabled !== undefined) {
+    var cfg = getConfig();
+    cfg.reminderEnabled = !!dict.ReminderEnabled;
+    if (typeof dict.ReminderHour === 'number') {
+      cfg.reminderHour = Math.max(0, Math.min(23, dict.ReminderHour));
+    }
+    if (typeof dict.ReminderMinute === 'number') {
+      cfg.reminderMinute = Math.max(0, Math.min(59, dict.ReminderMinute));
+    }
+    saveConfig(cfg);
+    console.log('Saved reminder config from watch:', cfg.reminderEnabled, cfg.reminderHour, cfg.reminderMinute);
+  }
 });
 
 Pebble.addEventListener('showConfiguration', function () {
   var cfg = getConfig();
-  var url = HOSTED_CONFIG_URL + '?userId=' + encodeURIComponent(cfg.userId || '');
+  var remEnabled = cfg.reminderEnabled ? '1' : '0';
+  var remHour = (typeof cfg.reminderHour === 'number') ? cfg.reminderHour : 9;
+  var remMinute = (typeof cfg.reminderMinute === 'number') ? cfg.reminderMinute : 0;
+  var url = HOSTED_CONFIG_URL +
+    '?userId=' + encodeURIComponent(cfg.userId || '') +
+    '&reminderEnabled=' + encodeURIComponent(remEnabled) +
+    '&reminderHour=' + encodeURIComponent(String(remHour)) +
+    '&reminderMinute=' + encodeURIComponent(String(remMinute));
   console.log('Opening Pebble settings URL:', url);
   Pebble.openURL(url);
 });
@@ -455,17 +629,47 @@ Pebble.addEventListener('webviewclosed', function (e) {
   if (e && e.response) {
     try {
       var config = JSON.parse(decodeURIComponent(e.response));
-      if (config.userId && config.refreshToken) {
-        config.idToken = null;
-        config.tokenExpiry = 0; // Force immediate token refresh via Google SecureToken API
-        saveConfig(config);
-        console.log('Received auth credentials for user:', config.userId);
-        syncHabits();
-      } else if (config.userId === '') {
+      var remEnabled = !!config.reminderEnabled;
+      var remHour = (typeof config.reminderHour === 'number') ? Math.max(0, Math.min(23, config.reminderHour)) : 9;
+      var remMinute = (typeof config.reminderMinute === 'number') ? Math.max(0, Math.min(59, config.reminderMinute)) : 0;
+
+      if (config.userId === '') {
         // User explicitly disconnected
-        saveConfig({});
+        var clearedCfg = {
+          reminderEnabled: false,
+          reminderHour: 9,
+          reminderMinute: 0
+        };
+        saveConfig(clearedCfg);
         console.log('User disconnected from Habit Tracker');
-        Pebble.sendAppMessage({ HabitCount: 0 });
+        sendReminderConfigToWatch(clearedCfg, function () {
+          Pebble.sendAppMessage({ HabitCount: 0 });
+        });
+      } else if (config.userId && config.refreshToken) {
+        var newCfg = {
+          userId: config.userId,
+          refreshToken: config.refreshToken,
+          idToken: null,
+          tokenExpiry: 0, // Force immediate token refresh via Google SecureToken API
+          reminderEnabled: remEnabled,
+          reminderHour: remHour,
+          reminderMinute: remMinute,
+          updatedAt: config.updatedAt || Date.now()
+        };
+        saveConfig(newCfg);
+        console.log('Received auth credentials for user:', newCfg.userId);
+        sendReminderConfigToWatch(newCfg, function () {
+          syncHabits();
+        });
+      } else if (config.keepAuth === true) {
+        var existingCfg = getConfig();
+        existingCfg.reminderEnabled = remEnabled;
+        existingCfg.reminderHour = remHour;
+        existingCfg.reminderMinute = remMinute;
+        existingCfg.updatedAt = config.updatedAt || Date.now();
+        saveConfig(existingCfg);
+        console.log('Updated reminder settings:', remEnabled, remHour, remMinute);
+        sendReminderConfigToWatch(existingCfg);
       }
     } catch (err) {
       console.error('Error parsing webview response:', err);

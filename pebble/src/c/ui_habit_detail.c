@@ -231,3 +231,10 @@ void ui_habit_detail_on_model_changed(void) {
     menu_layer_reload_data(s_menu_layer);
   }
 }
+
+void ui_habit_detail_deinit(void) {
+  if (s_window) {
+    window_destroy(s_window);
+    s_window = NULL;
+  }
+}

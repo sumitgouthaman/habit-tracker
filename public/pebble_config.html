@@ -143,6 +143,102 @@
     .instructions li {
       margin-bottom: 4px;
     }
+    .section-divider {
+      margin: 22px 0 18px 0;
+      border: none;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .section-title {
+      font-size: 1rem;
+      font-weight: 600;
+      margin: 0 0 12px 0;
+      color: #f8fafc;
+    }
+    .toggle-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 12px;
+    }
+    .toggle-row label {
+      margin-bottom: 0;
+      cursor: pointer;
+    }
+    .switch {
+      position: relative;
+      display: inline-block;
+      width: 46px;
+      height: 26px;
+    }
+    .switch input {
+      opacity: 0;
+      width: 0;
+      height: 0;
+    }
+    .slider {
+      position: absolute;
+      cursor: pointer;
+      top: 0;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      background-color: rgba(15, 23, 42, 0.9);
+      border: 1px solid var(--border);
+      transition: 0.2s;
+      border-radius: 26px;
+    }
+    .slider:before {
+      position: absolute;
+      content: "";
+      height: 18px;
+      width: 18px;
+      left: 3px;
+      bottom: 3px;
+      background-color: #94a3b8;
+      transition: 0.2s;
+      border-radius: 50%;
+    }
+    .switch input:checked + .slider {
+      background-color: var(--primary);
+      border-color: var(--primary);
+    }
+    .switch input:checked + .slider:before {
+      transform: translateX(20px);
+      background-color: #ffffff;
+    }
+    .time-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      transition: opacity 0.2s;
+    }
+    .time-row.disabled {
+      opacity: 0.45;
+    }
+    .time-row label {
+      margin-bottom: 0;
+    }
+    input[type="time"] {
+      padding: 8px 12px;
+      background: rgba(15, 23, 42, 0.8);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      color: #e2e8f0;
+      font-family: inherit;
+      font-size: 0.95rem;
+      color-scheme: dark;
+    }
+    input[type="time"]:focus {
+      outline: none;
+      border-color: var(--primary);
+    }
+    .helper-text {
+      font-size: 0.8rem;
+      color: var(--text-muted);
+      margin: 10px 0 0 0;
+      line-height: 1.4;
+    }
   </style>
 </head>
 <body>
@@ -158,6 +254,22 @@
 
   <label for="syncTokenInput">Pebble Sync Token</label>
   <textarea id="syncTokenInput" placeholder="Paste your Pebble Sync Token here..."></textarea>
+
+  <hr class="section-divider">
+
+  <div class="section-title">Daily Reminder</div>
+  <div class="toggle-row">
+    <label for="reminderEnabled">Enable Daily Reminder</label>
+    <label class="switch">
+      <input type="checkbox" id="reminderEnabled">
+      <span class="slider"></span>
+    </label>
+  </div>
+  <div class="time-row" id="timeRow">
+    <label for="reminderTime">Reminder Time</label>
+    <input type="time" id="reminderTime" value="09:00">
+  </div>
+  <p class="helper-text">Checks Firestore at reminder time and only alerts if daily habits are still incomplete.</p>
 
   <button type="button" class="btn btn-primary" id="btnSave">Save & Connect Watch</button>
   <button type="button" class="btn btn-disconnect" id="btnDisconnect" style="display: none;">Disconnect / Sign Out</button>
@@ -186,16 +298,62 @@
     return defaultVal;
   }
 
+  function pad2(n) {
+    return (n < 10 ? '0' : '') + n;
+  }
+
   const existingUserId = getQueryParam('userId', '');
+  const initialRemEnabled = getQueryParam('reminderEnabled', '0') === '1';
+  const initialRemHour = Math.max(0, Math.min(23, parseInt(getQueryParam('reminderHour', '9'), 10) || 0));
+  const initialRemMinute = Math.max(0, Math.min(59, parseInt(getQueryParam('reminderMinute', '0'), 10) || 0));
+
+  const reminderEnabledEl = document.getElementById('reminderEnabled');
+  const reminderTimeEl = document.getElementById('reminderTime');
+  const timeRowEl = document.getElementById('timeRow');
+
+  reminderEnabledEl.checked = initialRemEnabled;
+  reminderTimeEl.value = pad2(initialRemHour) + ':' + pad2(initialRemMinute);
+
+  function updateTimeRowState() {
+    if (reminderEnabledEl.checked) {
+      timeRowEl.classList.remove('disabled');
+      reminderTimeEl.disabled = false;
+    } else {
+      timeRowEl.classList.add('disabled');
+      reminderTimeEl.disabled = true;
+    }
+  }
+  updateTimeRowState();
+  reminderEnabledEl.addEventListener('change', updateTimeRowState);
+
   if (existingUserId) {
     document.getElementById('statusBadge').style.display = 'block';
     document.getElementById('connectedUserId').textContent = 'User ID: ' + existingUserId;
     document.getElementById('btnDisconnect').style.display = 'block';
+    document.getElementById('btnSave').textContent = 'Save Settings';
   }
 
   document.getElementById('btnSave').addEventListener('click', function () {
     const rawInput = document.getElementById('syncTokenInput').value.trim();
+    const timeParts = (reminderTimeEl.value || '09:00').split(':');
+    const remHour = Math.max(0, Math.min(23, parseInt(timeParts[0], 10) || 0));
+    const remMinute = Math.max(0, Math.min(59, parseInt(timeParts[1], 10) || 0));
+    const remEnabled = reminderEnabledEl.checked;
+
+    const returnUrl = 'pebblejs://close#';
+
     if (!rawInput) {
+      if (existingUserId) {
+        const config = {
+          keepAuth: true,
+          reminderEnabled: remEnabled,
+          reminderHour: remHour,
+          reminderMinute: remMinute,
+          updatedAt: Date.now()
+        };
+        window.location.href = returnUrl + encodeURIComponent(JSON.stringify(config));
+        return;
+      }
       alert('Please paste your Pebble Sync Token into the text box first.');
       return;
     }
@@ -220,10 +378,12 @@
     const config = {
       userId: payload.uid,
       refreshToken: payload.rt,
+      reminderEnabled: remEnabled,
+      reminderHour: remHour,
+      reminderMinute: remMinute,
       updatedAt: Date.now()
     };
 
-    const returnUrl = 'pebblejs://close#';
     window.location.href = returnUrl + encodeURIComponent(JSON.stringify(config));
   });
 
@@ -232,6 +392,9 @@
     const config = {
       userId: '',
       refreshToken: '',
+      reminderEnabled: false,
+      reminderHour: 9,
+      reminderMinute: 0,
       updatedAt: Date.now()
     };
     const returnUrl = 'pebblejs://close#';

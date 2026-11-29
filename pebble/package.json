@@ -1,7 +1,7 @@
 {
   "name": "pebble-habit-tracker",
   "author": "HabitTracker",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "keywords": ["pebble-app"],
   "private": true,
   "dependencies": {},
@@ -41,7 +41,12 @@
       "UpdateTarget",
       "UpdateType",
       "UpdatePeriodKey",
-      "SyncStatus"
+      "SyncStatus",
+      "CheckReminder",
+      "ReminderResult",
+      "ReminderEnabled",
+      "ReminderHour",
+      "ReminderMinute"
     ],
     "resources": {
       "media": [

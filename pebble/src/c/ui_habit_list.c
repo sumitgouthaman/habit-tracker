@@ -1,15 +1,18 @@
 #include "ui_habit_list.h"
 #include "habit_model.h"
 #include "ui_habit_detail.h"
+#include "ui_reminder_settings.h"
+#include "reminder.h"
 #include "comm.h"
 #include <stdio.h>
 #include <string.h>
 
-#define NUM_SECTIONS 4
-#define SECTION_DAILY   0
-#define SECTION_WEEKLY  1
-#define SECTION_MONTHLY 2
-#define SECTION_NAV     3
+#define NUM_SECTIONS 5
+#define SECTION_DAILY    0
+#define SECTION_WEEKLY   1
+#define SECTION_MONTHLY  2
+#define SECTION_NAV      3
+#define SECTION_SETTINGS 4
 
 static Window *s_main_window = NULL;
 static Layer *s_date_header_layer = NULL;
@@ -19,6 +22,10 @@ static bool s_is_loading = false;
 static AppTimer *s_loading_timer = NULL;
 static AppTimer *s_safety_timer = NULL;
 static int s_loading_frame = 0;
+
+// Error toast state
+static char s_error_message[32] = "";
+static AppTimer *s_error_timer = NULL;
 
 static void loading_timer_callback(void *data) {
   if (!s_is_loading) {
@@ -49,6 +56,26 @@ static void safety_timeout_callback(void *data) {
   }
 }
 
+static void error_timer_callback(void *data) {
+  s_error_timer = NULL;
+  s_error_message[0] = '\0';
+  if (s_date_header_layer) {
+    layer_mark_dirty(s_date_header_layer);
+  }
+}
+
+static void on_comm_error(const char *message) {
+  strncpy(s_error_message, message, sizeof(s_error_message) - 1);
+  s_error_message[sizeof(s_error_message) - 1] = '\0';
+  if (s_error_timer) {
+    app_timer_cancel(s_error_timer);
+  }
+  s_error_timer = app_timer_register(3000, error_timer_callback, NULL);
+  if (s_date_header_layer) {
+    layer_mark_dirty(s_date_header_layer);
+  }
+}
+
 static void date_header_update_proc(Layer *layer, GContext *ctx) {
   GRect bounds = layer_get_bounds(layer);
 
@@ -57,30 +84,43 @@ static void date_header_update_proc(Layer *layer, GContext *ctx) {
   graphics_fill_rect(ctx, bounds, 0, GCornerNone);
 
   graphics_context_set_text_color(ctx, GColorWhite);
-  GRect text_rect = GRect(0, (bounds.size.h - 18) / 2, bounds.size.w, 18);
+  // Position text in the upper portion (fixed offset, not centered in full height)
+  GRect text_rect = GRect(0, 1, bounds.size.w, 18);
 
   if (habit_model_get_count() == 0 && !s_is_loading) {
     graphics_draw_text(ctx, "Habit Tracker",
                        fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD),
                        text_rect, GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
-    return;
+  } else {
+    // Date label
+    char date_buf[DATE_STR_LEN];
+    habit_model_get_date_string(habit_model_get_day_offset(), date_buf, sizeof(date_buf));
+
+    char full_label[48];
+    snprintf(full_label, sizeof(full_label), "<  %s  >", date_buf);
+
+    graphics_draw_text(ctx, full_label,
+                       fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD),
+                       text_rect, GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
   }
 
-  // Date label
-  char date_buf[DATE_STR_LEN];
-  habit_model_get_date_string(habit_model_get_day_offset(), date_buf, sizeof(date_buf));
-
-  char full_label[48];
-  snprintf(full_label, sizeof(full_label), "<  %s  >", date_buf);
-
-  graphics_draw_text(ctx, full_label,
-                     fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD),
-                     text_rect, GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+  // Error banner at bottom of header (only when there's an error)
+  if (s_error_message[0] != '\0') {
+    GRect err_bg = GRect(0, bounds.size.h - 16, bounds.size.w, 16);
+    graphics_context_set_fill_color(ctx, PBL_IF_COLOR_ELSE(GColorDarkCandyAppleRed, GColorBlack));
+    graphics_fill_rect(ctx, err_bg, 0, GCornerNone);
+    graphics_context_set_text_color(ctx, GColorWhite);
+    GRect err_text = GRect(4, bounds.size.h - 17, bounds.size.w - 8, 14);
+    graphics_draw_text(ctx, s_error_message,
+                       fonts_get_system_font(FONT_KEY_GOTHIC_14),
+                       err_text, GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+  }
 }
 
 typedef struct {
   HabitType type;
   bool is_nav;
+  bool is_settings;
   int count;
 } SectionInfo;
 
@@ -88,6 +128,7 @@ static int get_sections(SectionInfo *sections) {
   if (s_is_loading) {
     if (sections) {
       sections[0].is_nav = false;
+      sections[0].is_settings = false;
       sections[0].count = 1;
     }
     return 1;
@@ -96,6 +137,7 @@ static int get_sections(SectionInfo *sections) {
   if (habit_model_get_count() == 0) {
     if (sections) {
       sections[0].is_nav = false;
+      sections[0].is_settings = false;
       sections[0].count = 1;
     }
     return 1;
@@ -107,6 +149,7 @@ static int get_sections(SectionInfo *sections) {
     if (sections) {
       sections[num].type = HABIT_TYPE_DAILY;
       sections[num].is_nav = false;
+      sections[num].is_settings = false;
       sections[num].count = daily;
     }
     num++;
@@ -117,6 +160,7 @@ static int get_sections(SectionInfo *sections) {
     if (sections) {
       sections[num].type = HABIT_TYPE_WEEKLY;
       sections[num].is_nav = false;
+      sections[num].is_settings = false;
       sections[num].count = weekly;
     }
     num++;
@@ -127,6 +171,7 @@ static int get_sections(SectionInfo *sections) {
     if (sections) {
       sections[num].type = HABIT_TYPE_MONTHLY;
       sections[num].is_nav = false;
+      sections[num].is_settings = false;
       sections[num].count = monthly;
     }
     num++;
@@ -135,7 +180,16 @@ static int get_sections(SectionInfo *sections) {
   // Nav section
   if (sections) {
     sections[num].is_nav = true;
+    sections[num].is_settings = false;
     sections[num].count = 2;
+  }
+  num++;
+
+  // Settings section
+  if (sections) {
+    sections[num].is_nav = false;
+    sections[num].is_settings = true;
+    sections[num].count = 1;
   }
   num++;
 
@@ -147,7 +201,7 @@ static uint16_t menu_get_num_sections_callback(MenuLayer *menu_layer, void *data
 }
 
 static uint16_t menu_get_num_rows_callback(MenuLayer *menu_layer, uint16_t section_index, void *data) {
-  SectionInfo sections[4];
+  SectionInfo sections[NUM_SECTIONS];
   int total = get_sections(sections);
   if (section_index < total) {
     return sections[section_index].count;
@@ -169,7 +223,7 @@ static int16_t menu_get_header_height_callback(MenuLayer *menu_layer, uint16_t s
 static void menu_draw_header_callback(GContext *ctx, const Layer *cell_layer, uint16_t section_index, void *data) {
   if (s_is_loading || habit_model_get_count() == 0) return;
 
-  SectionInfo sections[4];
+  SectionInfo sections[NUM_SECTIONS];
   int total = get_sections(sections);
   if (section_index >= total) return;
 
@@ -181,6 +235,8 @@ static void menu_draw_header_callback(GContext *ctx, const Layer *cell_layer, ui
   const char *title = "";
   if (sections[section_index].is_nav) {
     title = "Date Navigation";
+  } else if (sections[section_index].is_settings) {
+    title = "Settings";
   } else {
     switch (sections[section_index].type) {
       case HABIT_TYPE_DAILY:   title = "Daily Goals"; break;
@@ -206,9 +262,10 @@ static int16_t menu_get_cell_height_callback(MenuLayer *menu_layer, MenuIndex *c
 #endif
   }
 
-  SectionInfo sections[4];
+  SectionInfo sections[NUM_SECTIONS];
   int total = get_sections(sections);
-  if (cell_index->section < total && sections[cell_index->section].is_nav) {
+  if (cell_index->section < total &&
+      (sections[cell_index->section].is_nav || sections[cell_index->section].is_settings)) {
 #if defined(PBL_PLATFORM_EMERY)
     return 36;
 #else
@@ -427,6 +484,33 @@ static void draw_nav_row(GContext *ctx, const Layer *cell_layer, int row) {
                      text_rect, GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
 }
 
+static void draw_settings_row(GContext *ctx, const Layer *cell_layer) {
+  GRect bounds = layer_get_bounds(cell_layer);
+  bool is_highlighted = menu_cell_layer_is_highlighted(cell_layer);
+
+  GColor bg_color = is_highlighted ?
+    PBL_IF_COLOR_ELSE(GColorCobaltBlue, GColorWhite) : GColorBlack;
+  graphics_context_set_fill_color(ctx, bg_color);
+  graphics_fill_rect(ctx, bounds, 0, GCornerNone);
+
+  char label_buf[36];
+  if (reminder_is_enabled()) {
+    char time_buf[16];
+    reminder_format_time(reminder_get_hour(), reminder_get_minute(), time_buf, sizeof(time_buf));
+    snprintf(label_buf, sizeof(label_buf), "Reminder: %s", time_buf);
+  } else {
+    snprintf(label_buf, sizeof(label_buf), "Reminder: Off");
+  }
+
+  GColor text_color = is_highlighted ?
+    PBL_IF_COLOR_ELSE(GColorWhite, GColorBlack) : GColorWhite;
+  graphics_context_set_text_color(ctx, text_color);
+  GRect text_rect = GRect(8, (bounds.size.h - 18) / 2, bounds.size.w - 16, 18);
+  graphics_draw_text(ctx, label_buf,
+                     fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD),
+                     text_rect, GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+}
+
 static void menu_draw_row_callback(GContext *ctx, const Layer *cell_layer, MenuIndex *cell_index, void *data) {
   if (s_is_loading) {
     draw_loading_row(ctx, cell_layer);
@@ -438,12 +522,17 @@ static void menu_draw_row_callback(GContext *ctx, const Layer *cell_layer, MenuI
     return;
   }
 
-  SectionInfo sections[4];
+  SectionInfo sections[NUM_SECTIONS];
   int total = get_sections(sections);
   if (cell_index->section >= total) return;
 
   if (sections[cell_index->section].is_nav) {
     draw_nav_row(ctx, cell_layer, cell_index->row);
+    return;
+  }
+
+  if (sections[cell_index->section].is_settings) {
+    draw_settings_row(ctx, cell_layer);
     return;
   }
 
@@ -464,9 +553,14 @@ static void menu_select_callback(MenuLayer *menu_layer, MenuIndex *cell_index, v
     return;
   }
 
-  SectionInfo sections[4];
+  SectionInfo sections[NUM_SECTIONS];
   int total = get_sections(sections);
   if (cell_index->section >= total) return;
+
+  if (sections[cell_index->section].is_settings) {
+    ui_reminder_settings_push();
+    return;
+  }
 
   if (sections[cell_index->section].is_nav) {
     int current_offset = habit_model_get_day_offset();
@@ -537,6 +631,13 @@ static void on_model_changed(void) {
   if (s_menu_layer) {
     if (was_loading) {
       menu_layer_set_selected_index(s_menu_layer, MenuIndex(0, 0), MenuRowAlignTop, false);
+    } else {
+      SectionInfo sections[NUM_SECTIONS];
+      int total = get_sections(sections);
+      MenuIndex current = menu_layer_get_selected_index(s_menu_layer);
+      if (current.section >= total || current.row >= sections[current.section].count) {
+        menu_layer_set_selected_index(s_menu_layer, MenuIndex(0, 0), MenuRowAlignTop, false);
+      }
     }
     menu_layer_reload_data(s_menu_layer);
   }
@@ -552,9 +653,9 @@ static void window_load(Window *window) {
   GRect bounds = layer_get_bounds(window_layer);
 
 #if defined(PBL_PLATFORM_EMERY)
-  int header_h = 24;
+  int header_h = 40;  // Extra 16px for error toast banner
 #else
-  int header_h = 20;
+  int header_h = 36;  // Extra 16px for error toast banner
 #endif
 
   // Date Header Layer
@@ -578,6 +679,14 @@ static void window_load(Window *window) {
   layer_add_child(window_layer, menu_layer_get_layer(s_menu_layer));
 
   habit_model_set_change_callback(on_model_changed);
+  comm_set_error_callback(on_comm_error);
+}
+
+static void window_appear(Window *window) {
+  comm_set_error_callback(on_comm_error);
+  if (s_menu_layer) {
+    menu_layer_reload_data(s_menu_layer);
+  }
 }
 
 static void window_unload(Window *window) {
@@ -589,7 +698,13 @@ static void window_unload(Window *window) {
     app_timer_cancel(s_safety_timer);
     s_safety_timer = NULL;
   }
+  if (s_error_timer) {
+    app_timer_cancel(s_error_timer);
+    s_error_timer = NULL;
+  }
+  s_error_message[0] = '\0';
   habit_model_set_change_callback(NULL);
+  comm_set_error_callback(NULL);
   menu_layer_destroy(s_menu_layer);
   s_menu_layer = NULL;
   layer_destroy(s_date_header_layer);
@@ -597,17 +712,21 @@ static void window_unload(Window *window) {
 }
 
 void ui_habit_list_init(void) {
+  if (s_main_window) return;
   s_main_window = window_create();
   window_set_background_color(s_main_window, GColorBlack);
   window_set_window_handlers(s_main_window, (WindowHandlers) {
     .load = window_load,
+    .appear = window_appear,
     .unload = window_unload,
   });
 }
 
 void ui_habit_list_deinit(void) {
-  window_destroy(s_main_window);
-  s_main_window = NULL;
+  if (s_main_window) {
+    window_destroy(s_main_window);
+    s_main_window = NULL;
+  }
 }
 
 void ui_habit_list_push(void) {

@@ -14,6 +14,9 @@ A companion watch app for the **Habit Tracker** project, designed and optimized 
   - **Count Habits**: Press **SELECT** to open the Increment & Detail view with custom increments (`+1`, `+2`, `+4`, `-1 (Undo)`, and `Reset`).
   - **Derived Habits**: Auto-calculated habits marked with an `[auto]` badge (read-only).
 - **Date Navigation**: Navigate backwards to "Yesterday" or earlier days directly from your wrist.
+- **Daily Reminder Notifications**:
+  - Configurable daily reminder time (both on-watch under **Settings** and in the Pebble phone app settings).
+  - Uses Pebble's Wakeup API + PebbleKit JS to fetch live Firestore data before notifying—if all daily habits are complete or the server is unreachable, it exits silently without alerting on stale data.
 - **Offline Persistent Storage**: Habits and progress are cached locally on watch flash (`persist_write_data`), making the app immediately responsive even without a phone connection.
 - **PebbleKit JS & Firebase Sync**:
   - Automatically syncs with your Firebase Firestore database using the Firestore REST API.
@@ -28,11 +31,14 @@ pebble/
 ├── wscript               # Waf build configuration
 ├── src/
 │   ├── c/
-│   │   ├── pebble.c            # App entry point & lifecycle
-│   │   ├── habit_model.h/.c    # Habit data models, period keys & flash persistence
-│   │   ├── ui_habit_list.h/.c  # Main sectioned MenuLayer with custom cell rendering
-│   │   ├── ui_habit_detail.h/.c# Habit detail & increment action view
-│   │   └── comm.h/.c           # Pebble AppMessage communication
+│   │   ├── pebble.c                # App entry point & lifecycle
+│   │   ├── habit_model.h/.c        # Habit data models, period keys & flash persistence
+│   │   ├── reminder.h/.c           # Reminder persistence & Wakeup API scheduling
+│   │   ├── ui_habit_list.h/.c      # Main sectioned MenuLayer with custom cell rendering
+│   │   ├── ui_habit_detail.h/.c    # Habit detail & increment action view
+│   │   ├── ui_reminder.h/.c        # Silent wakeup check & reminder alert card
+│   │   ├── ui_reminder_settings.h/.c # On-watch reminder settings & time picker
+│   │   └── comm.h/.c               # Pebble AppMessage communication
 │   └── pkjs/
 │       ├── index.js            # PebbleKit JS companion (Firestore REST sync)
 │       └── config.html         # Settings page for Pebble Sync Token
