@@ -1,9 +1,13 @@
 // PebbleKit JS companion for Habit Tracker (Pebble Time 2)
 
+var Clay = require('@rebble/clay');
+var clayConfig = require('./config');
+var customClay = require('./custom-clay');
+var clay = new Clay(clayConfig, customClay, { autoHandleEvents: false });
+
 var CONFIG_KEY = 'habit_tracker_config';
 var FIREBASE_API_KEY = 'AIzaSyA2H2APerJH9BQnDIhv0JGaYTNoNWRn-1E';
 var FIRESTORE_BASE = 'https://firestore.googleapis.com/v1/projects/habittracker-b6ec8/databases/(default)/documents/users/';
-var HOSTED_CONFIG_URL = 'https://habit-tracker.sumitgouthaman.com/pebble_config.html';
 
 function getConfig() {
   try {
@@ -611,68 +615,156 @@ Pebble.addEventListener('appmessage', function (e) {
   }
 });
 
+function decodeBase64(input) {
+  var chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=';
+  var str = String(input || '').replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/');
+  var output = '';
+  var i = 0;
+
+  while (i < str.length) {
+    var enc1 = chars.indexOf(str.charAt(i++));
+    var enc2 = chars.indexOf(str.charAt(i++));
+    var enc3 = chars.indexOf(str.charAt(i++));
+    var enc4 = chars.indexOf(str.charAt(i++));
+
+    if (enc1 < 0 || enc2 < 0) break;
+
+    var chr1 = (enc1 << 2) | (enc2 >> 4);
+    var chr2 = ((enc2 & 15) << 4) | (enc3 >> 2);
+    var chr3 = ((enc3 & 3) << 6) | enc4;
+
+    output += String.fromCharCode(chr1);
+    if (enc3 >= 0 && enc3 !== 64) {
+      output += String.fromCharCode(chr2);
+    }
+    if (enc4 >= 0 && enc4 !== 64) {
+      output += String.fromCharCode(chr3);
+    }
+  }
+
+  return output;
+}
+
+function parseSyncToken(rawInput) {
+  var trimmed = String(rawInput || '').trim();
+  if (!trimmed) return null;
+
+  try {
+    return JSON.parse(decodeBase64(trimmed));
+  } catch (e1) {
+    try {
+      return JSON.parse(trimmed);
+    } catch (e2) {
+      return null;
+    }
+  }
+}
+
+function extractSettingValue(settings, key, defaultVal) {
+  if (!settings || !Object.prototype.hasOwnProperty.call(settings, key)) {
+    return defaultVal;
+  }
+  var entry = settings[key];
+  if (entry && typeof entry === 'object' && Object.prototype.hasOwnProperty.call(entry, 'value')) {
+    return (entry.value !== undefined) ? entry.value : defaultVal;
+  }
+  return (entry !== undefined) ? entry : defaultVal;
+}
+
+function parseTimeParts(timeStr, fallbackHour, fallbackMinute) {
+  var h = (typeof fallbackHour === 'number') ? fallbackHour : 9;
+  var m = (typeof fallbackMinute === 'number') ? fallbackMinute : 0;
+  if (typeof timeStr === 'string' && timeStr.indexOf(':') !== -1) {
+    var parts = timeStr.split(':');
+    var parsedH = parseInt(parts[0], 10);
+    var parsedM = parseInt(parts[1], 10);
+    if (!isNaN(parsedH)) h = parsedH;
+    if (!isNaN(parsedM)) m = parsedM;
+  }
+  return {
+    hour: Math.max(0, Math.min(23, h)),
+    minute: Math.max(0, Math.min(59, m))
+  };
+}
+
 Pebble.addEventListener('showConfiguration', function () {
   var cfg = getConfig();
-  var remEnabled = cfg.reminderEnabled ? '1' : '0';
   var remHour = (typeof cfg.reminderHour === 'number') ? cfg.reminderHour : 9;
   var remMinute = (typeof cfg.reminderMinute === 'number') ? cfg.reminderMinute : 0;
-  var url = HOSTED_CONFIG_URL +
-    '?userId=' + encodeURIComponent(cfg.userId || '') +
-    '&reminderEnabled=' + encodeURIComponent(remEnabled) +
-    '&reminderHour=' + encodeURIComponent(String(remHour)) +
-    '&reminderMinute=' + encodeURIComponent(String(remMinute));
-  console.log('Opening Pebble settings URL:', url);
+  clay.meta.userData = {
+    userId: cfg.userId || '',
+    reminderEnabled: !!cfg.reminderEnabled,
+    reminderHour: remHour,
+    reminderMinute: remMinute,
+    reminderTime: pad2(remHour) + ':' + pad2(remMinute)
+  };
+  var url = clay.generateUrl();
+  console.log('Opening Clay configuration page');
   Pebble.openURL(url);
 });
 
 Pebble.addEventListener('webviewclosed', function (e) {
-  if (e && e.response) {
-    try {
-      var config = JSON.parse(decodeURIComponent(e.response));
-      var remEnabled = !!config.reminderEnabled;
-      var remHour = (typeof config.reminderHour === 'number') ? Math.max(0, Math.min(23, config.reminderHour)) : 9;
-      var remMinute = (typeof config.reminderMinute === 'number') ? Math.max(0, Math.min(59, config.reminderMinute)) : 0;
+  if (!e || !e.response) {
+    return;
+  }
 
-      if (config.userId === '') {
-        // User explicitly disconnected
-        var clearedCfg = {
-          reminderEnabled: false,
-          reminderHour: 9,
-          reminderMinute: 0
-        };
-        saveConfig(clearedCfg);
-        console.log('User disconnected from Habit Tracker');
-        sendReminderConfigToWatch(clearedCfg, function () {
-          Pebble.sendAppMessage({ HabitCount: 0 });
-        });
-      } else if (config.userId && config.refreshToken) {
+  try {
+    var settings = clay.getSettings(e.response, false);
+    clay.setSettings({ SyncToken: '', DisconnectAccount: false });
+
+    var existingCfg = getConfig();
+    var disconnect = !!extractSettingValue(settings, 'DisconnectAccount', false);
+    var rawToken = String(extractSettingValue(settings, 'SyncToken', '') || '').trim();
+    var remEnabled = !!extractSettingValue(settings, 'ReminderEnabled', false);
+    var remTimeStr = String(extractSettingValue(settings, 'ReminderTime', '') || '');
+    var timeParts = parseTimeParts(remTimeStr, existingCfg.reminderHour, existingCfg.reminderMinute);
+
+    if (disconnect) {
+      var clearedCfg = {
+        reminderEnabled: false,
+        reminderHour: 9,
+        reminderMinute: 0
+      };
+      saveConfig(clearedCfg);
+      clay.setSettings({ ReminderEnabled: false, ReminderTime: '09:00' });
+      console.log('User disconnected from Habit Tracker');
+      sendReminderConfigToWatch(clearedCfg, function () {
+        Pebble.sendAppMessage({ HabitCount: 0 });
+      });
+      return;
+    }
+
+    if (rawToken) {
+      var payload = parseSyncToken(rawToken);
+      if (payload && payload.uid && payload.rt) {
         var newCfg = {
-          userId: config.userId,
-          refreshToken: config.refreshToken,
+          userId: payload.uid,
+          refreshToken: payload.rt,
           idToken: null,
           tokenExpiry: 0, // Force immediate token refresh via Google SecureToken API
           reminderEnabled: remEnabled,
-          reminderHour: remHour,
-          reminderMinute: remMinute,
-          updatedAt: config.updatedAt || Date.now()
+          reminderHour: timeParts.hour,
+          reminderMinute: timeParts.minute,
+          updatedAt: Date.now()
         };
         saveConfig(newCfg);
         console.log('Received auth credentials for user:', newCfg.userId);
         sendReminderConfigToWatch(newCfg, function () {
           syncHabits();
         });
-      } else if (config.keepAuth === true) {
-        var existingCfg = getConfig();
-        existingCfg.reminderEnabled = remEnabled;
-        existingCfg.reminderHour = remHour;
-        existingCfg.reminderMinute = remMinute;
-        existingCfg.updatedAt = config.updatedAt || Date.now();
-        saveConfig(existingCfg);
-        console.log('Updated reminder settings:', remEnabled, remHour, remMinute);
-        sendReminderConfigToWatch(existingCfg);
+        return;
       }
-    } catch (err) {
-      console.error('Error parsing webview response:', err);
+      console.error('Invalid Pebble Sync Token format');
     }
+
+    existingCfg.reminderEnabled = remEnabled;
+    existingCfg.reminderHour = timeParts.hour;
+    existingCfg.reminderMinute = timeParts.minute;
+    existingCfg.updatedAt = Date.now();
+    saveConfig(existingCfg);
+    console.log('Updated reminder settings:', remEnabled, timeParts.hour, timeParts.minute);
+    sendReminderConfigToWatch(existingCfg);
+  } catch (err) {
+    console.error('Error parsing Clay webview response:', err);
   }
 });

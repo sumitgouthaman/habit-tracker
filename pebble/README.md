@@ -21,7 +21,7 @@ A companion watch app for the **Habit Tracker** project, designed and optimized 
 - **PebbleKit JS & Firebase Sync**:
   - Automatically syncs with your Firebase Firestore database using the Firestore REST API.
   - Setup Screen: If not connected, the watch shows clear instructions to copy the token from the web app and paste it in phone settings.
-  - Companion Configuration Page: Tap the gear icon in the Pebble phone app to paste your Pebble Sync Token.
+  - Companion Configuration Page: Bundled offline inside the `.pbw` using `@rebble/clay`—tap the gear icon in the Pebble phone app to paste your Pebble Sync Token or configure daily reminders (no external hosting required).
 
 ## Directory Structure
 
@@ -40,8 +40,9 @@ pebble/
 │   │   ├── ui_reminder_settings.h/.c # On-watch reminder settings & time picker
 │   │   └── comm.h/.c               # Pebble AppMessage communication
 │   └── pkjs/
-│       ├── index.js            # PebbleKit JS companion (Firestore REST sync)
-│       └── config.html         # Settings page for Pebble Sync Token
+│       ├── index.js                # PebbleKit JS companion (Firestore REST sync & Clay)
+│       ├── config.js               # Clay settings schema
+│       └── custom-clay.js          # Clay client-side UI hooks
 └── README.md
 ```
 
