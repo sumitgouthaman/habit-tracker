@@ -15,6 +15,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.credentials.CredentialManager
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialException
@@ -56,6 +57,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var credentialManager: CredentialManager
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        installSplashScreen()
         super.onCreate(savedInstanceState)
         credentialManager = CredentialManager.create(this)
 
@@ -85,26 +87,31 @@ class MainActivity : ComponentActivity() {
                 val vm: HabitViewModel = viewModel()
                 val settingsRepo = remember { SettingsRepository(this@MainActivity) }
                 var showTimePicker by remember { mutableStateOf(false) }
+                val currentHour by settingsRepo.reminderHour.collectAsState(initial = null)
+                val currentMinute by settingsRepo.reminderMinute.collectAsState(initial = null)
 
                 if (showTimePicker) {
-                    val currentHour by settingsRepo.reminderHour.collectAsState(initial = 9)
-                    val currentMinute by settingsRepo.reminderMinute.collectAsState(initial = 0)
-
-                    TimePickerScreen(
-                        initialHour = currentHour,
-                        initialMinute = currentMinute,
-                        onTimeConfirmed = { hr, min ->
-                            lifecycleScope.launch {
-                                settingsRepo.setReminderTime(hr, min)
-                                val isEnabled = settingsRepo.isReminderEnabled.first()
-                                if (isEnabled) {
-                                    ReminderManager.scheduleDailyReminder(this@MainActivity, hr, min)
+                    val hr = currentHour
+                    val min = currentMinute
+                    if (hr == null || min == null) {
+                        LoadingScreen()
+                    } else {
+                        TimePickerScreen(
+                            initialHour = hr,
+                            initialMinute = min,
+                            onTimeConfirmed = { pickedHr, pickedMin ->
+                                lifecycleScope.launch {
+                                    settingsRepo.setReminderTime(pickedHr, pickedMin)
+                                    val isEnabled = settingsRepo.isReminderEnabled.first()
+                                    if (isEnabled) {
+                                        ReminderManager.scheduleDailyReminder(this@MainActivity, pickedHr, pickedMin)
+                                    }
                                 }
-                            }
-                            showTimePicker = false
-                        },
-                        onCancel = { showTimePicker = false }
-                    )
+                                showTimePicker = false
+                            },
+                            onCancel = { showTimePicker = false }
+                        )
+                    }
                 } else {
                     HabitListScreen(
                         viewModel = vm,

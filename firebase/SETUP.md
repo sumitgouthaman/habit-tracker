@@ -17,7 +17,7 @@ This folder contains the configuration and documentation for the Habit Tracker's
 ## Project Configuration
 
 The following files control the Firebase setup:
--   `firebase.json`: Configuration for Hosting, Firestore, etc.
+-   `firebase.json`: Configuration for Firestore rules and indexes.
 -   `firestore.rules`: Security rules for the database.
 -   `firestore.indexes.json`: Definition of composite indexes.
 -   `.firebaserc`: Project aliases (maps `default` to `habittracker-b6ec8`).
@@ -33,20 +33,10 @@ firebase deploy --only firestore:rules
 ```
 
 ### 2. Deploying the Web App
-To build and deploy the React application:
-```bash
-# Go back to root
-cd ..
-npm run build
-
-# Go to firebase folder
-cd firebase
-firebase deploy --only hosting
-```
-*Note: The `firebase.json` is configured to look for the `../dist` folder.*
+The web app is hosted on **GitHub Pages** and deploys automatically via GitHub Actions (`.github/workflows/deploy.yml`) on pushes to `main`. Firebase Hosting is not used.
 
 ### 3. Local Development (Emulators)
-To run a local instance of Firestore and Hosting for testing:
+To run a local instance of Firestore for testing:
 ```bash
 firebase emulators:start
 ```
@@ -94,10 +84,7 @@ You can restrict access to specific email addresses by modifying the `allowedEma
 -   **Populated List**: Only users with emails in the list can access their data.
 
 ### Indexes
-The app uses composite indexes to query `habit_logs` efficiently (e.g., sorting by date for a specific habit).
-These are defined in `firestore.indexes.json`.
-
-To deploy indexes:
+Habit completion logs are embedded directly in each habit document under `users/{userId}/habits/{habitId}.logs`, so no composite indexes are currently required. Any future composite indexes can be defined in `firestore.indexes.json` and deployed with:
 ```bash
 firebase deploy --only firestore:indexes
 ```

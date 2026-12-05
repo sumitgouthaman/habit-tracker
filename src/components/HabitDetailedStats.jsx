@@ -1,18 +1,25 @@
-import { useState, useMemo, useRef } from 'react';
+import { useState, useMemo } from 'react';
 import {
     format,
-    startOfMonth, endOfMonth,
-    startOfWeek, endOfWeek,
-    startOfYear, endOfYear,
+    endOfMonth,
     eachDayOfInterval, eachWeekOfInterval, eachMonthOfInterval,
     addMonths, subMonths, addYears, subYears,
-    isSameMonth, isToday, isSameDay,
-    parseISO, getDay, getDaysInMonth,
+    isSameMonth,
+    getDaysInMonth,
     getYear
 } from 'date-fns';
 import { ChevronLeft, ChevronRight, X, Check } from 'lucide-react';
 import { getPeriodKey } from '../lib/storage';
-import { getLogValue, calculateStreak, calculateBestStreak, calculateTotal, getEffectiveLogs } from '../utils/habitUtils';
+import {
+    getLogValue,
+    calculateStreak,
+    calculateBestStreak,
+    getEffectiveLogs,
+    getActiveSinceDate,
+    calculateDowStats,
+    buildCalendarDays,
+    buildPeriodItems
+} from '../utils/habitUtils';
 import { WEEK_STARTS_ON } from '../lib/constants';
 import { useHabits } from '../context/HabitContext';
 import {
@@ -49,24 +56,16 @@ export default function HabitDetailedStats({ habit, onClose }) {
         const completedKeys = allKeys.filter(k => logs[k]?.completed);
         const total = completedKeys.length;
 
-        // Active since: use earliest log key (handles backfilled data), fall back to createdAt
-        let activeSinceDate = null;
-        if (allKeys.length > 0) {
-            activeSinceDate = parseISO(allKeys[0]); // allKeys is sorted ascending
-        } else if (habit.createdAt) {
-            activeSinceDate = habit.createdAt.toDate
-                ? habit.createdAt.toDate()
-                : new Date(habit.createdAt);
-        }
+        const today = new Date();
+        const activeSinceDate = getActiveSinceDate(displayHabit, logs, today);
 
         // All-time completion rate (capped at 100%)
         let completionRate = 0;
         if (activeSinceDate) {
-            const today = new Date();
             let totalPeriods = 0;
-            if (habit.type === 'daily') {
+            if (displayHabit.type === 'daily') {
                 totalPeriods = Math.max(1, Math.round((today - activeSinceDate) / 86400000) + 1);
-            } else if (habit.type === 'weekly') {
+            } else if (displayHabit.type === 'weekly') {
                 totalPeriods = Math.max(1, eachWeekOfInterval(
                     { start: activeSinceDate, end: today },
                     { weekStartsOn: WEEK_STARTS_ON }
@@ -84,7 +83,7 @@ export default function HabitDetailedStats({ habit, onClose }) {
             if (allValues.length > 0) {
                 avgValue = allValues.reduce((s, v) => s + v, 0) / allValues.length;
                 personalBest = Math.max(...allValues);
-                timesDoubled = allKeys.filter(k => (logs[k]?.value || 0) >= habit.targetCount * 2).length;
+                timesDoubled = allKeys.filter(k => (logs[k]?.value || 0) >= displayHabit.targetCount * 2).length;
             }
         }
 
@@ -100,52 +99,22 @@ export default function HabitDetailedStats({ habit, onClose }) {
         };
     }, [displayHabit, isBinary]);
 
-    // --- Calendar / Period grid (reused from HabitDetails) ---
-    const calendarDays = useMemo(() => {
-        if (habit.type !== 'daily') return [];
-        const monthStart = startOfMonth(viewDate);
-        const monthEnd = endOfMonth(monthStart);
-        const startDate = startOfWeek(monthStart, { weekStartsOn: WEEK_STARTS_ON });
-        const endDate = endOfWeek(monthEnd, { weekStartsOn: WEEK_STARTS_ON });
-        return eachDayOfInterval({ start: startDate, end: endDate }).map(day => {
-            const value = getLogValue(displayHabit, day);
-            const target = habit.targetCount || 1;
-            const isCompleted = value >= target;
-            return {
-                date: day,
-                isCurrentMonth: isSameMonth(day, monthStart),
-                isToday: isToday(day),
-                value,
-                isCompleted,
-                multiplier: target > 0 ? value / target : 0,
-            };
-        });
-    }, [viewDate, displayHabit]);
+    // --- Calendar / Period grid (shared with HabitDetails) ---
+    const calendarDays = useMemo(
+        () => buildCalendarDays(displayHabit, viewDate),
+        [viewDate, displayHabit]
+    );
 
-    const periodItems = useMemo(() => {
-        if (habit.type === 'daily') return [];
-        const yearStart = startOfYear(viewDate);
-        const yearEnd = endOfYear(viewDate);
-        let intervals = [], dateFormat = '', displayFormat = '';
-        if (habit.type === 'weekly') {
-            intervals = eachWeekOfInterval({ start: yearStart, end: yearEnd }, { weekStartsOn: WEEK_STARTS_ON });
-            dateFormat = 'weekly'; displayFormat = 'MMM d';
-        } else {
-            intervals = eachMonthOfInterval({ start: yearStart, end: yearEnd });
-            dateFormat = 'monthly'; displayFormat = 'MMM';
-        }
-        return intervals.map(date => {
-            const key = getPeriodKey(date, dateFormat);
-            const value = displayHabit.logs?.[key]?.value || 0;
-            const target = habit.targetCount || 1;
-            return { date, label: format(date, displayFormat), value, isCompleted: value >= target };
-        });
-    }, [viewDate, displayHabit]);
+    const periodItems = useMemo(
+        () => buildPeriodItems(displayHabit, viewDate),
+        [viewDate, displayHabit]
+    );
 
     // --- Monthly completion rate chart (daily habits) ---
     const monthlyChartData = useMemo(() => {
-        if (habit.type !== 'daily') return [];
+        if (displayHabit.type !== 'daily') return [];
         const year = getYear(viewDate);
+        const target = displayHabit.targetCount || 1;
         return eachMonthOfInterval({
             start: new Date(year, 0, 1),
             end: new Date(year, 11, 31),
@@ -153,7 +122,7 @@ export default function HabitDetailedStats({ habit, onClose }) {
             const daysInMonth = getDaysInMonth(monthStart);
             const monthEnd = endOfMonth(monthStart);
             const days = eachDayOfInterval({ start: monthStart, end: monthEnd });
-            const completed = days.filter(d => getLogValue(displayHabit, d) >= (habit.targetCount || 1)).length;
+            const completed = days.filter(d => getLogValue(displayHabit, d) >= target).length;
             const rate = Math.round((completed / daysInMonth) * 100);
             return { month: format(monthStart, 'MMM'), rate, completed, total: daysInMonth };
         });
@@ -161,12 +130,12 @@ export default function HabitDetailedStats({ habit, onClose }) {
 
     // Monthly chart for weekly/monthly habits (quantitative)
     const periodChartData = useMemo(() => {
-        if (habit.type === 'daily' || isBinary) return [];
+        if (displayHabit.type === 'daily' || isBinary) return [];
         const year = getYear(viewDate);
         const yearStart = new Date(year, 0, 1);
         const yearEnd = new Date(year, 11, 31);
         let intervals = [], dateFormat = '', displayFormat = '';
-        if (habit.type === 'weekly') {
+        if (displayHabit.type === 'weekly') {
             intervals = eachWeekOfInterval({ start: yearStart, end: yearEnd }, { weekStartsOn: WEEK_STARTS_ON });
             dateFormat = 'weekly'; displayFormat = 'MMM d';
         } else {
@@ -180,32 +149,8 @@ export default function HabitDetailedStats({ habit, onClose }) {
         });
     }, [viewDate, displayHabit, isBinary]);
 
-    // --- Day-of-week analysis (daily habits only) ---
-    const dowData = useMemo(() => {
-        if (habit.type !== 'daily') return [];
-        const logs = displayHabit.logs || {};
-        const allKeys = Object.keys(logs);
-        // 0=Sun,1=Mon,...,6=Sat in date-fns getDay; reorder Mon-Sun
-        const counts = Array(7).fill(0);   // total days per DOW
-        const completed = Array(7).fill(0); // completed per DOW
-        allKeys.forEach(k => {
-            try {
-                const d = parseISO(k);
-                const dow = getDay(d); // 0=Sun
-                counts[dow]++;
-                if (logs[k]?.completed) completed[dow]++;
-            } catch { /* skip bad keys */ }
-        });
-        const labels = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-        // Return Mon–Sun order (1,2,3,4,5,6,0)
-        const order = [1, 2, 3, 4, 5, 6, 0];
-        return order.map(i => ({
-            day: labels[i],
-            rate: counts[i] > 0 ? Math.round((completed[i] / counts[i]) * 100) : null,
-            completed: completed[i],
-            total: counts[i],
-        }));
-    }, [displayHabit]);
+    // --- Day-of-week analysis (daily habits only, includes missed calendar days) ---
+    const dowData = useMemo(() => calculateDowStats(displayHabit), [displayHabit]);
 
     const navLabel = habit.type === 'daily'
         ? format(viewDate, 'MMMM yyyy')

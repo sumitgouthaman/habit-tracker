@@ -1,11 +1,8 @@
 package com.sumitgouthaman.habittracker.data.model
 
-import com.google.firebase.Timestamp
-
 data class LogEntry(
     val value: Int = 0,
     val completed: Boolean = false,
-    val updatedAt: Timestamp? = null
 )
 
 data class Habit(

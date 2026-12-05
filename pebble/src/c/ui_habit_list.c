@@ -8,11 +8,6 @@
 #include <string.h>
 
 #define NUM_SECTIONS 5
-#define SECTION_DAILY    0
-#define SECTION_WEEKLY   1
-#define SECTION_MONTHLY  2
-#define SECTION_NAV      3
-#define SECTION_SETTINGS 4
 
 static Window *s_main_window = NULL;
 static Layer *s_date_header_layer = NULL;
@@ -246,7 +241,7 @@ static void menu_draw_header_callback(GContext *ctx, const Layer *cell_layer, ui
     }
   }
 
-  graphics_context_set_text_color(ctx, GColorPictonBlue);
+  graphics_context_set_text_color(ctx, PBL_IF_COLOR_ELSE(GColorPictonBlue, GColorWhite));
   GRect text_rect = GRect(8, 2, bounds.size.w - 16, bounds.size.h - 2);
   graphics_draw_text(ctx, title,
                      fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD),
@@ -298,13 +293,13 @@ static void draw_loading_row(GContext *ctx, const Layer *cell_layer) {
     snprintf(text_buf, sizeof(text_buf), "Loading...");
   }
 
-  graphics_context_set_text_color(ctx, GColorPictonBlue);
+  graphics_context_set_text_color(ctx, PBL_IF_COLOR_ELSE(GColorPictonBlue, GColorWhite));
   GRect text_rect = GRect(8, bounds.size.h / 2 - 28, bounds.size.w - 16, 24);
   graphics_draw_text(ctx, text_buf,
                      fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD),
                      text_rect, GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
 
-  graphics_context_set_text_color(ctx, GColorLightGray);
+  graphics_context_set_text_color(ctx, PBL_IF_COLOR_ELSE(GColorLightGray, GColorWhite));
   GRect sub_rect = GRect(8, bounds.size.h / 2 + 2, bounds.size.w - 16, 18);
   graphics_draw_text(ctx, "Updating for selected date",
                      fonts_get_system_font(FONT_KEY_GOTHIC_14),
@@ -315,8 +310,13 @@ static void draw_loading_row(GContext *ctx, const Layer *cell_layer) {
   int bar_x = 24;
   int bar_y = bounds.size.h / 2 + 28;
 
+#if defined(PBL_COLOR)
   graphics_context_set_fill_color(ctx, GColorDarkGray);
   graphics_fill_rect(ctx, GRect(bar_x, bar_y, bar_w, bar_h), 2, GCornersAll);
+#else
+  graphics_context_set_stroke_color(ctx, GColorWhite);
+  graphics_draw_rect(ctx, GRect(bar_x, bar_y, bar_w, bar_h));
+#endif
 
   int seg_w = bar_w / 3;
   int cycle = bar_w + seg_w;
@@ -326,7 +326,7 @@ static void draw_loading_row(GContext *ctx, const Layer *cell_layer) {
   if (x1 < bar_x) x1 = bar_x;
   if (x2 > bar_x + bar_w) x2 = bar_x + bar_w;
   if (x2 > x1) {
-    graphics_context_set_fill_color(ctx, GColorPictonBlue);
+    graphics_context_set_fill_color(ctx, PBL_IF_COLOR_ELSE(GColorPictonBlue, GColorWhite));
     graphics_fill_rect(ctx, GRect(x1, bar_y, x2 - x1, bar_h), 2, GCornersAll);
   }
 }
@@ -339,7 +339,7 @@ static void draw_signin_row(GContext *ctx, const Layer *cell_layer) {
   graphics_fill_rect(ctx, bounds, 0, GCornerNone);
 
   // App Title
-  graphics_context_set_text_color(ctx, GColorPictonBlue);
+  graphics_context_set_text_color(ctx, PBL_IF_COLOR_ELSE(GColorPictonBlue, GColorWhite));
   GRect title_rect = GRect(8, 8, bounds.size.w - 16, 24);
   graphics_draw_text(ctx, "Habit Tracker",
                      fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD),
@@ -353,14 +353,14 @@ static void draw_signin_row(GContext *ctx, const Layer *cell_layer) {
                      signin_rect, GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
 
   // Instructions
-  graphics_context_set_text_color(ctx, GColorLightGray);
+  graphics_context_set_text_color(ctx, PBL_IF_COLOR_ELSE(GColorLightGray, GColorWhite));
   GRect body_rect = GRect(10, 58, bounds.size.w - 20, 95);
   graphics_draw_text(ctx, "1. In Web App: Settings > Copy Pebble Token\n2. In Phone Pebble App: Settings > Paste Token",
                      fonts_get_system_font(FONT_KEY_GOTHIC_14),
                      body_rect, GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
 
   // Refresh hint
-  graphics_context_set_text_color(ctx, GColorCobaltBlue);
+  graphics_context_set_text_color(ctx, PBL_IF_COLOR_ELSE(GColorCobaltBlue, GColorWhite));
   GRect hint_rect = GRect(8, bounds.size.h - 24, bounds.size.w - 16, 20);
   graphics_draw_text(ctx, "Press SELECT to sync",
                      fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD),
@@ -391,7 +391,8 @@ static void draw_habit_row(GContext *ctx, const Layer *cell_layer, Habit *habit)
   snprintf(progress_buf, sizeof(progress_buf), "%d / %d", habit->current_value, habit->target_count);
 
   GColor sub_color = is_highlighted ?
-    PBL_IF_COLOR_ELSE(GColorWhite, GColorBlack) : GColorLightGray;
+    PBL_IF_COLOR_ELSE(GColorWhite, GColorBlack) :
+    PBL_IF_COLOR_ELSE(GColorLightGray, GColorWhite);
   graphics_context_set_text_color(ctx, sub_color);
   GRect prog_rect = GRect(8, 24, 60, 18);
   graphics_draw_text(ctx, progress_buf,
@@ -401,22 +402,20 @@ static void draw_habit_row(GContext *ctx, const Layer *cell_layer, Habit *habit)
   // Badges (auto or multiplier)
   int badge_x = 68;
   if (habit->is_derived) {
-    // [auto] badge
-    graphics_context_set_fill_color(ctx, GColorVividCerulean);
+    graphics_context_set_fill_color(ctx, PBL_IF_COLOR_ELSE(GColorVividCerulean, is_highlighted ? GColorBlack : GColorWhite));
     graphics_fill_rect(ctx, GRect(badge_x, 26, 32, 13), 2, GCornersAll);
-    graphics_context_set_text_color(ctx, GColorBlack);
+    graphics_context_set_text_color(ctx, PBL_IF_COLOR_ELSE(GColorBlack, is_highlighted ? GColorWhite : GColorBlack));
     graphics_draw_text(ctx, "auto",
                        fonts_get_system_font(FONT_KEY_GOTHIC_14),
                        GRect(badge_x, 23, 32, 14), GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
     badge_x += 36;
   } else if (habit->target_count > 0 && habit->current_value >= habit->target_count * 2) {
-    // Multiplier badge (e.g. 2x, 3x)
     int mult = habit->current_value / habit->target_count;
     char mult_buf[16];
     snprintf(mult_buf, sizeof(mult_buf), "%dx", mult);
-    graphics_context_set_fill_color(ctx, GColorChromeYellow);
+    graphics_context_set_fill_color(ctx, PBL_IF_COLOR_ELSE(GColorChromeYellow, is_highlighted ? GColorBlack : GColorWhite));
     graphics_fill_rect(ctx, GRect(badge_x, 26, 24, 13), 2, GCornersAll);
-    graphics_context_set_text_color(ctx, GColorBlack);
+    graphics_context_set_text_color(ctx, PBL_IF_COLOR_ELSE(GColorBlack, is_highlighted ? GColorWhite : GColorBlack));
     graphics_draw_text(ctx, mult_buf,
                        fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD),
                        GRect(badge_x, 23, 24, 14), GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
@@ -428,41 +427,54 @@ static void draw_habit_row(GContext *ctx, const Layer *cell_layer, Habit *habit)
   GPoint check_center = GPoint(bounds.size.w - 20, bounds.size.h / 2 - 3);
 
   if (habit->is_completed) {
-    graphics_context_set_fill_color(ctx, PBL_IF_COLOR_ELSE(GColorKellyGreen, GColorWhite));
+    GColor circle_fill = PBL_IF_COLOR_ELSE(GColorKellyGreen, is_highlighted ? GColorBlack : GColorWhite);
+    GColor check_stroke = PBL_IF_COLOR_ELSE(GColorWhite, is_highlighted ? GColorWhite : GColorBlack);
+    graphics_context_set_fill_color(ctx, circle_fill);
     graphics_fill_circle(ctx, check_center, check_radius);
 
-    // Draw checkmark symbol (black on monochrome for visibility)
-    graphics_context_set_stroke_color(ctx, PBL_IF_COLOR_ELSE(GColorWhite, GColorBlack));
+    graphics_context_set_stroke_color(ctx, check_stroke);
     graphics_draw_line(ctx, GPoint(check_center.x - 4, check_center.y), GPoint(check_center.x - 1, check_center.y + 4));
     graphics_draw_line(ctx, GPoint(check_center.x - 1, check_center.y + 4), GPoint(check_center.x + 5, check_center.y - 3));
-    // Line thickness
     graphics_draw_line(ctx, GPoint(check_center.x - 4, check_center.y + 1), GPoint(check_center.x - 1, check_center.y + 5));
     graphics_draw_line(ctx, GPoint(check_center.x - 1, check_center.y + 5), GPoint(check_center.x + 5, check_center.y - 2));
   } else {
-    GColor circle_color = is_highlighted ? GColorWhite : GColorLightGray;
+    GColor circle_color = is_highlighted ?
+      PBL_IF_COLOR_ELSE(GColorWhite, GColorBlack) :
+      PBL_IF_COLOR_ELSE(GColorLightGray, GColorWhite);
     graphics_context_set_stroke_color(ctx, circle_color);
     graphics_draw_circle(ctx, check_center, check_radius);
     graphics_draw_circle(ctx, check_center, check_radius - 1);
   }
 
   // Progress Bar Line at bottom of cell
-  int bar_y = bounds.size.h - 5;
-  int bar_h = 3;
+  int bar_h = PBL_IF_COLOR_ELSE(3, 4);
+  int bar_y = bounds.size.h - bar_h - 2;
   int bar_x = 8;
   int bar_w = bounds.size.w - 16;
 
-  graphics_context_set_fill_color(ctx, PBL_IF_COLOR_ELSE(GColorDarkGray, GColorWhite));
+#if defined(PBL_COLOR)
+  graphics_context_set_fill_color(ctx, GColorDarkGray);
   graphics_fill_rect(ctx, GRect(bar_x, bar_y, bar_w, bar_h), 1, GCornersAll);
 
   if (habit->target_count > 0 && habit->current_value > 0) {
     int fill_w = (habit->current_value * bar_w) / habit->target_count;
     if (fill_w > bar_w) fill_w = bar_w;
-    GColor fill_color = habit->is_completed ?
-      PBL_IF_COLOR_ELSE(GColorKellyGreen, GColorWhite) :
-      PBL_IF_COLOR_ELSE(GColorChromeYellow, GColorWhite);
+    GColor fill_color = habit->is_completed ? GColorKellyGreen : GColorChromeYellow;
     graphics_context_set_fill_color(ctx, fill_color);
     graphics_fill_rect(ctx, GRect(bar_x, bar_y, fill_w, bar_h), 1, GCornersAll);
   }
+#else
+  GColor mono_fg = is_highlighted ? GColorBlack : GColorWhite;
+  graphics_context_set_stroke_color(ctx, mono_fg);
+  graphics_draw_rect(ctx, GRect(bar_x, bar_y, bar_w, bar_h));
+
+  if (habit->target_count > 0 && habit->current_value > 0) {
+    int fill_w = (habit->current_value * bar_w) / habit->target_count;
+    if (fill_w > bar_w) fill_w = bar_w;
+    graphics_context_set_fill_color(ctx, mono_fg);
+    graphics_fill_rect(ctx, GRect(bar_x, bar_y, fill_w, bar_h), 0, GCornerNone);
+  }
+#endif
 }
 
 static void draw_nav_row(GContext *ctx, const Layer *cell_layer, int row) {

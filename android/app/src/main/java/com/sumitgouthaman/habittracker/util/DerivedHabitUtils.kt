@@ -33,7 +33,7 @@ fun getEffectiveLogs(habit: Habit, allHabits: List<Habit>): Map<String, LogEntry
     // Cross-type: enumerate derived periods covered by source data
     val derivedPeriodKeys = mutableSetOf<String>()
     for (sourceKey in sourceLogs.keys) {
-        val date = parsePeriodKey(sourceKey, sourceHabit.type)
+        val date = parsePeriodKey(sourceKey, sourceHabit.type) ?: continue
         derivedPeriodKeys.add(getPeriodKey(date, habit.type))
     }
 
@@ -47,8 +47,9 @@ fun getEffectiveLogs(habit: Habit, allHabits: List<Habit>): Map<String, LogEntry
     return result
 }
 
-private fun parsePeriodKey(key: String, type: String): LocalDate =
+private fun parsePeriodKey(key: String, type: String): LocalDate? = runCatching {
     if (type == "monthly") LocalDate.parse("$key-01") else LocalDate.parse(key)
+}.getOrNull()
 
 private fun getDerivedPeriodSourceKeys(
     derivedPeriodKey: String,
@@ -84,17 +85,18 @@ private fun getDerivedPeriodSourceKeys(
  * children (also alphabetically). Derived habits whose source is absent fall at the end.
  */
 fun sortHabitsWithDerivedBelow(habits: List<Habit>): List<Habit> {
-    val roots = habits.filter { it.derivedFrom == null }.sortedBy { it.title }
+    val byTitle = compareBy<Habit, String>(String.CASE_INSENSITIVE_ORDER) { it.title }
+    val roots = habits.filter { it.derivedFrom == null }.sortedWith(byTitle)
     val derived = habits.filter { it.derivedFrom != null }
 
     val result = mutableListOf<Habit>()
     for (root in roots) {
         result.add(root)
-        derived.filter { it.derivedFrom == root.id }.sortedBy { it.title }.forEach { result.add(it) }
+        derived.filter { it.derivedFrom == root.id }.sortedWith(byTitle).forEach { result.add(it) }
     }
 
     val placed = result.map { it.id }.toSet()
-    derived.filter { it.id !in placed }.sortedBy { it.title }.forEach { result.add(it) }
+    derived.filter { it.id !in placed }.sortedWith(byTitle).forEach { result.add(it) }
 
     return result
 }

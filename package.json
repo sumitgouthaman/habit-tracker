@@ -1,19 +1,19 @@
 {
   "name": "habittracker",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.1.0",
   "license": "MIT",
   "type": "module",
-  "homepage": "https://sumitgouthaman.github.io/habit-tracker",
+  "homepage": "https://habit-tracker.sumitgouthaman.com",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
     "lint": "eslint .",
+    "test": "node --test tests/*.test.js",
     "preview": "vite preview",
     "generate-icons": "node scripts/generate-icons.js"
   },
   "dependencies": {
-    "clsx": "^2.1.1",
     "date-fns": "^4.1.0",
     "firebase": "^12.7.0",
     "lucide-react": "^0.562.0",

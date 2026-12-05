@@ -60,7 +60,7 @@ export default function Stats() {
 
             {selectedHabit && (
                 <HabitDetailedStats
-                    habit={selectedHabit}
+                    habit={habits.find(h => h.id === selectedHabit.id) || selectedHabit}
                     onClose={() => setSelectedHabit(null)}
                 />
             )}

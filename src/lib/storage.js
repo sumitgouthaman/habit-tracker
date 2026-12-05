@@ -1,5 +1,6 @@
 import * as firebaseDb from "./db";
 import * as localDb from "./localDb";
+import { convertHabitDates } from "../utils/syncUtils.js";
 
 /**
  * Creates a unified storage interface that routes to either Firebase or local storage
@@ -40,8 +41,8 @@ export function createStorageInterface(userId) {
     }
 }
 
-// Re-export getPeriodKey for convenience (same implementation in both modules)
-export { getPeriodKey } from "./db";
+// Re-export getPeriodKey for convenience
+export { getPeriodKey } from "../utils/habitUtils.js";
 
 // Export sync helpers from localDb
 export { hasLocalData, getLocalHabitsForSync, clearLocalData } from "./localDb";
@@ -59,9 +60,8 @@ export const syncLocalToFirebase = async (userId, localHabits) => {
             title: habit.title,
             type: habit.type,
             targetCount: habit.targetCount,
-            logs: habit.logs || {},
-            archived: habit.archived || false,
-            createdAt: habit.createdAt
+            logs: convertHabitDates(habit.logs || {}),
+            archived: habit.archived || false
         };
         if (habit.frequency) habitData.frequency = habit.frequency;
         if (habit.increments) habitData.increments = habit.increments;
@@ -77,7 +77,6 @@ export const syncLocalToFirebase = async (userId, localHabits) => {
             targetCount: habit.targetCount,
             logs: {},
             archived: habit.archived || false,
-            createdAt: habit.createdAt,
             derivedFrom: idMap[habit.derivedFrom] || habit.derivedFrom
         };
         if (habit.frequency) habitData.frequency = habit.frequency;

@@ -17,32 +17,25 @@ async function generateIcons() {
         process.exit(1);
     }
 
-    const sizes = [
-        { name: 'logo192.png', size: 192 },
-        { name: 'logo512.png', size: 512 },
-        { name: 'apple-touch-icon.png', size: 180 } // Good practice for iOS
-    ];
-
     try {
-        // Standard PWA Icons (Transparent background)
-        const pwaIcons = [
+        const standardIcons = [
             { name: 'pwa-192x192.png', size: 192 },
             { name: 'pwa-512x512.png', size: 512 },
-            { name: 'apple-touch-icon.png', size: 180 }
+            { name: 'apple-touch-icon.png', size: 180 },
+            { name: 'favicon-32x32.png', size: 32 },
+            { name: 'favicon.ico', size: 64 }
         ];
 
-        for (const { name, size } of pwaIcons) {
+        for (const { name, size } of standardIcons) {
             await sharp(SOURCE_ICON)
                 .resize(size, size)
                 .png()
                 .toFile(path.join(PUBLIC_DIR, name));
-            console.log(`✅ Generated ${name}`);
+            console.log(`Generated ${name}`);
         }
 
-        // Generate Maskable Icon (Safe zone compliant)
-        // Background color #1e293b to match theme
         const MASKABLE_SIZE = 512;
-        const ICON_SIZE = Math.floor(MASKABLE_SIZE * 0.65); // ~332px (Safe zone is within circle)
+        const ICON_SIZE = Math.floor(MASKABLE_SIZE * 0.65);
 
         const background = await sharp({
             create: {
@@ -62,20 +55,9 @@ async function generateIcons() {
             .composite([{ input: iconBuffer, gravity: 'center' }])
             .toFile(path.join(PUBLIC_DIR, 'maskable-icon-512x512.png'));
 
-        console.log(`✅ Generated maskable-icon-512x512.png`);
-
-        // Favicon
-        await sharp(SOURCE_ICON)
-            .resize(64, 64)
-            .png()
-            .toFile(path.join(PUBLIC_DIR, 'favicon.ico')); // VitePWA can use png as ico roughly or just use png
-        // Actually let's just make a png and updating config to point to it if needed, 
-        // but explicit requirements said valid sizes.
-
-        console.log(`✅ Generated favicon.ico`);
-
+        console.log('Generated maskable-icon-512x512.png');
     } catch (error) {
-        console.error('❌ Error generating icons:', error);
+        console.error('Error generating icons:', error);
         process.exit(1);
     }
 }

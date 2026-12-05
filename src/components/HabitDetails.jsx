@@ -1,29 +1,15 @@
 import { useState, useMemo } from 'react';
 import {
     format,
-    startOfMonth,
-    endOfMonth,
-    startOfWeek,
-    endOfWeek,
-    eachDayOfInterval,
     addMonths,
     subMonths,
     isSameMonth,
-    isSameDay,
-    isToday,
-    startOfYear,
-    endOfYear,
     addYears,
-    subYears,
-    eachMonthOfInterval,
-    eachWeekOfInterval
+    subYears
 } from 'date-fns';
-import { ChevronLeft, ChevronRight, X, Edit, Check, RotateCcw } from 'lucide-react';
-import { getPeriodKey } from '../lib/storage';
-import { getLogValue, getEffectiveLogs } from '../utils/habitUtils';
-import { WEEK_STARTS_ON } from '../lib/constants';
+import { ChevronLeft, ChevronRight, X, Edit, Check } from 'lucide-react';
+import { getEffectiveLogs, buildCalendarDays, buildPeriodItems } from '../utils/habitUtils';
 import { useHabits } from '../context/HabitContext';
-import clsx from 'clsx';
 
 export default function HabitDetails({ habit, onClose, onEdit, onDayClick }) {
     const { habits } = useHabits();
@@ -57,70 +43,15 @@ export default function HabitDetails({ habit, onClose, onEdit, onDayClick }) {
     };
 
     // --- Data Calculation ---
-    // Daily: Calendar Grid
-    const calendarDays = useMemo(() => {
-        if (habit.type !== 'daily') return [];
+    const calendarDays = useMemo(
+        () => buildCalendarDays(displayHabit, viewDate),
+        [viewDate, displayHabit]
+    );
 
-        const monthStart = startOfMonth(viewDate);
-        const monthEnd = endOfMonth(monthStart);
-        const startDate = startOfWeek(monthStart, { weekStartsOn: WEEK_STARTS_ON });
-        const endDate = endOfWeek(monthEnd, { weekStartsOn: WEEK_STARTS_ON });
-
-        const days = eachDayOfInterval({ start: startDate, end: endDate });
-
-        return days.map(day => {
-            const value = getLogValue(displayHabit, day);
-            const target = habit.targetCount || 1;
-            const isCompleted = value >= target;
-            const multiplier = target > 0 ? value / target : 0;
-
-            return {
-                date: day,
-                isCurrentMonth: isSameMonth(day, monthStart),
-                isToday: isToday(day),
-                value,
-                isCompleted,
-                multiplier
-            };
-        });
-    }, [viewDate, displayHabit]);
-
-    // Weekly/Monthly: List/Grid
-    const periodItems = useMemo(() => {
-        if (habit.type === 'daily') return [];
-
-        const yearStart = startOfYear(viewDate);
-        const yearEnd = endOfYear(viewDate);
-
-        let intervals = [];
-        let dateFormat = '';
-        let displayFormat = '';
-
-        if (habit.type === 'weekly') {
-            intervals = eachWeekOfInterval({ start: yearStart, end: yearEnd }, { weekStartsOn: WEEK_STARTS_ON });
-            dateFormat = 'weekly';
-            displayFormat = 'MMM d'; // Week string
-        } else {
-            intervals = eachMonthOfInterval({ start: yearStart, end: yearEnd });
-            dateFormat = 'monthly';
-            displayFormat = 'MMM';
-        }
-
-        return intervals.map(date => {
-            const key = getPeriodKey(date, dateFormat);
-            const value = displayHabit.logs?.[key]?.value || 0;
-            const target = habit.targetCount || 1;
-            const isCompleted = value >= target;
-
-            return {
-                date,
-                label: format(date, displayFormat),
-                value,
-                isCompleted,
-                key
-            };
-        });
-    }, [viewDate, displayHabit]);
+    const periodItems = useMemo(
+        () => buildPeriodItems(displayHabit, viewDate),
+        [viewDate, displayHabit]
+    );
 
 
     return (
@@ -333,7 +264,7 @@ export default function HabitDetails({ habit, onClose, onEdit, onDayClick }) {
                                                 {Math.floor(item.value / (habit.targetCount || 1))}x
                                             </div>
                                         ) : (
-                                            <Check size={20} className="text-success" />
+                                            <Check size={20} color="var(--color-success)" strokeWidth={3} />
                                         )
                                     ) : (
                                         item.value > 0 ? (

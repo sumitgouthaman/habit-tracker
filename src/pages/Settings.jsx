@@ -6,7 +6,7 @@ import { useNavigate } from 'react-router-dom';
 import { Trash2, LogOut, Download, Upload, LogIn, Cloud, Watch, Copy, Check } from 'lucide-react';
 
 export default function Settings() {
-    const { user, isGuest, setGuestMode } = useAuth();
+    const { user, isGuest } = useAuth();
     const { storage } = useHabits();
     const navigate = useNavigate();
     const [deleting, setDeleting] = useState(false);
@@ -182,8 +182,8 @@ export default function Settings() {
                                 fontSize: '1rem',
                                 fontWeight: 500
                             }}
-                            onMouseEnter={(e) => e.target.style.background = 'rgba(255, 255, 255, 0.08)'}
-                            onMouseLeave={(e) => e.target.style.background = 'rgba(255, 255, 255, 0.03)'}
+                            onMouseEnter={(e) => e.currentTarget.style.background = 'rgba(255, 255, 255, 0.08)'}
+                            onMouseLeave={(e) => e.currentTarget.style.background = 'rgba(255, 255, 255, 0.03)'}
                         >
                             <LogOut size={20} /> Sign Out
                         </button>
@@ -259,8 +259,8 @@ export default function Settings() {
                             transition: 'all 0.2s',
                             color: 'inherit'
                         }}
-                        onMouseEnter={(e) => e.target.style.background = 'rgba(255, 255, 255, 0.08)'}
-                        onMouseLeave={(e) => e.target.style.background = 'rgba(255, 255, 255, 0.03)'}
+                        onMouseEnter={(e) => e.currentTarget.style.background = 'rgba(255, 255, 255, 0.08)'}
+                        onMouseLeave={(e) => e.currentTarget.style.background = 'rgba(255, 255, 255, 0.03)'}
                     >
                         <div style={{
                             width: '48px', height: '48px', borderRadius: '50%',

@@ -1,6 +1,5 @@
 import { useNavigate, useLocation } from 'react-router-dom';
 import { LayoutDashboard, BarChart2, Settings } from 'lucide-react';
-import clsx from 'clsx';
 
 export default function BottomNav() {
     const navigate = useNavigate();

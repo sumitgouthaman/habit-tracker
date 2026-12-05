@@ -1,11 +1,13 @@
 #include "habit_model.h"
 #include <string.h>
 
-#define PERSIST_KEY_VERSION 99
-#define PERSIST_KEY_COUNT   100
-#define PERSIST_KEY_OFFSET  102
-#define PERSIST_KEY_HABIT_BASE 1000
-#define CURRENT_STORAGE_VERSION 20260921
+#define PERSIST_KEY_VERSION      99
+#define PERSIST_KEY_COUNT        100
+#define PERSIST_KEY_SYNC_DAILY   103
+#define PERSIST_KEY_SYNC_WEEKLY  104
+#define PERSIST_KEY_SYNC_MONTHLY 105
+#define PERSIST_KEY_HABIT_BASE   1000
+#define CURRENT_STORAGE_VERSION  20261204
 
 static Habit s_habits[MAX_HABITS];
 static int s_habit_count = 0;
@@ -16,6 +18,21 @@ static void notify_change(void) {
   if (s_change_callback) {
     s_change_callback();
   }
+}
+
+// Anchors to local noon before applying day offsets so DST transitions
+// (23h / 25h days) never shift the resulting calendar date across midnight.
+static bool get_local_noon_for_offset(int day_offset, time_t *out_time) {
+  time_t now = time(NULL);
+  struct tm *now_tm = localtime(&now);
+  if (!now_tm) return false;
+
+  struct tm noon_tm = *now_tm;
+  noon_tm.tm_hour = 12;
+  noon_tm.tm_min = 0;
+  noon_tm.tm_sec = 0;
+  *out_time = mktime(&noon_tm) + ((time_t)day_offset * SECONDS_PER_DAY);
+  return true;
 }
 
 void habit_model_notify(void) {
@@ -139,19 +156,34 @@ void habit_model_reset_habit(Habit* habit) {
 }
 
 void habit_model_save(void) {
-  // Read previous count to clean up orphaned keys
+  // Only persist Today's snapshot so browsing past/future dates does not
+  // overwrite the offline cache used on next app launch.
+  if (s_day_offset != 0) {
+    return;
+  }
+
   int prev_count = 0;
   if (persist_exists(PERSIST_KEY_COUNT)) {
     prev_count = persist_read_int(PERSIST_KEY_COUNT);
   }
 
+  char daily_key[PERIOD_KEY_LEN];
+  char weekly_key[PERIOD_KEY_LEN];
+  char monthly_key[PERIOD_KEY_LEN];
+  habit_model_get_period_key(HABIT_TYPE_DAILY, 0, daily_key, sizeof(daily_key));
+  habit_model_get_period_key(HABIT_TYPE_WEEKLY, 0, weekly_key, sizeof(weekly_key));
+  habit_model_get_period_key(HABIT_TYPE_MONTHLY, 0, monthly_key, sizeof(monthly_key));
+
   persist_write_int(PERSIST_KEY_VERSION, CURRENT_STORAGE_VERSION);
   persist_write_int(PERSIST_KEY_COUNT, s_habit_count);
+  persist_write_string(PERSIST_KEY_SYNC_DAILY, daily_key);
+  persist_write_string(PERSIST_KEY_SYNC_WEEKLY, weekly_key);
+  persist_write_string(PERSIST_KEY_SYNC_MONTHLY, monthly_key);
+
   for (int i = 0; i < s_habit_count; i++) {
     persist_write_data(PERSIST_KEY_HABIT_BASE + i, &s_habits[i], sizeof(Habit));
   }
 
-  // Delete orphaned keys from prior saves with more habits
   for (int i = s_habit_count; i < prev_count && i < MAX_HABITS; i++) {
     persist_delete(PERSIST_KEY_HABIT_BASE + i);
   }
@@ -163,11 +195,45 @@ void habit_model_load(void) {
       persist_exists(PERSIST_KEY_COUNT)) {
     int count = persist_read_int(PERSIST_KEY_COUNT);
     if (count > 0 && count <= MAX_HABITS) {
+      char saved_daily[PERIOD_KEY_LEN] = "";
+      char saved_weekly[PERIOD_KEY_LEN] = "";
+      char saved_monthly[PERIOD_KEY_LEN] = "";
+      char cur_daily[PERIOD_KEY_LEN];
+      char cur_weekly[PERIOD_KEY_LEN];
+      char cur_monthly[PERIOD_KEY_LEN];
+
+      if (persist_exists(PERSIST_KEY_SYNC_DAILY)) {
+        persist_read_string(PERSIST_KEY_SYNC_DAILY, saved_daily, sizeof(saved_daily));
+      }
+      if (persist_exists(PERSIST_KEY_SYNC_WEEKLY)) {
+        persist_read_string(PERSIST_KEY_SYNC_WEEKLY, saved_weekly, sizeof(saved_weekly));
+      }
+      if (persist_exists(PERSIST_KEY_SYNC_MONTHLY)) {
+        persist_read_string(PERSIST_KEY_SYNC_MONTHLY, saved_monthly, sizeof(saved_monthly));
+      }
+
+      habit_model_get_period_key(HABIT_TYPE_DAILY, 0, cur_daily, sizeof(cur_daily));
+      habit_model_get_period_key(HABIT_TYPE_WEEKLY, 0, cur_weekly, sizeof(cur_weekly));
+      habit_model_get_period_key(HABIT_TYPE_MONTHLY, 0, cur_monthly, sizeof(cur_monthly));
+
+      bool daily_stale = (strcmp(saved_daily, cur_daily) != 0);
+      bool weekly_stale = (strcmp(saved_weekly, cur_weekly) != 0);
+      bool monthly_stale = (strcmp(saved_monthly, cur_monthly) != 0);
+
       s_habit_count = 0;
       for (int i = 0; i < count; i++) {
         if (persist_exists(PERSIST_KEY_HABIT_BASE + i)) {
-          int read = persist_read_data(PERSIST_KEY_HABIT_BASE + i, &s_habits[i], sizeof(Habit));
+          int read = persist_read_data(PERSIST_KEY_HABIT_BASE + i, &s_habits[s_habit_count], sizeof(Habit));
           if (read == sizeof(Habit)) {
+            Habit *h = &s_habits[s_habit_count];
+            bool period_rolled_over =
+              (h->type == HABIT_TYPE_DAILY && daily_stale) ||
+              (h->type == HABIT_TYPE_WEEKLY && weekly_stale) ||
+              (h->type == HABIT_TYPE_MONTHLY && monthly_stale);
+            if (period_rolled_over) {
+              h->current_value = 0;
+              h->is_completed = false;
+            }
             s_habit_count++;
           }
         }
@@ -177,7 +243,6 @@ void habit_model_load(void) {
   }
   s_habit_count = 0;
 }
-
 
 int habit_model_get_day_offset(void) {
   return s_day_offset;
@@ -201,18 +266,25 @@ void habit_model_get_date_string(int day_offset, char* buffer, size_t buffer_siz
     return;
   }
 
-  time_t now = time(NULL) + (day_offset * 86400);
-  struct tm* tm = localtime(&now);
-  if (tm) {
-    strftime(buffer, buffer_size, "%a, %b %d", tm);
-  } else {
-    snprintf(buffer, buffer_size, "Day %d", day_offset);
+  time_t target_noon;
+  if (get_local_noon_for_offset(day_offset, &target_noon)) {
+    struct tm* tm = localtime(&target_noon);
+    if (tm) {
+      strftime(buffer, buffer_size, "%a, %b %d", tm);
+      return;
+    }
   }
+  snprintf(buffer, buffer_size, "Day %d", day_offset);
 }
 
 void habit_model_get_period_key(HabitType type, int day_offset, char* buffer, size_t buffer_size) {
-  time_t target = time(NULL) + (day_offset * 86400);
-  struct tm* tm = localtime(&target);
+  time_t target_noon;
+  if (!get_local_noon_for_offset(day_offset, &target_noon)) {
+    snprintf(buffer, buffer_size, "unknown");
+    return;
+  }
+
+  struct tm* tm = localtime(&target_noon);
   if (!tm) {
     snprintf(buffer, buffer_size, "unknown");
     return;
@@ -220,10 +292,9 @@ void habit_model_get_period_key(HabitType type, int day_offset, char* buffer, si
 
   switch (type) {
     case HABIT_TYPE_WEEKLY: {
-      // Find Monday of this week (tm_wday: 0=Sun, 1=Mon, ..., 6=Sat)
       int days_to_monday = (tm->tm_wday + 6) % 7;
-      time_t monday = target - (days_to_monday * 86400);
-      struct tm* monday_tm = localtime(&monday);
+      time_t monday_noon = target_noon - ((time_t)days_to_monday * SECONDS_PER_DAY);
+      struct tm* monday_tm = localtime(&monday_noon);
       if (monday_tm) {
         strftime(buffer, buffer_size, "%Y-%m-%d", monday_tm);
       } else {

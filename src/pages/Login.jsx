@@ -1,16 +1,17 @@
 import { useState } from 'react';
-import { auth } from '../lib/firebase';
+import { auth, db } from '../lib/firebase';
 import { GoogleAuthProvider, signInWithPopup } from 'firebase/auth';
+import { collection, query, limit, getDocs } from 'firebase/firestore';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { hasLocalData, getLocalHabitsForSync, syncLocalToFirebase } from '../lib/storage';
+import { hasLocalData, getLocalHabitsForSync, syncLocalToFirebase, clearLocalData } from '../lib/storage';
 import * as firebaseDb from '../lib/db';
 
 export default function Login() {
     const [error, setError] = useState('');
     const [syncing, setSyncing] = useState(false);
     const navigate = useNavigate();
-    const { setGuestMode, isGuest } = useAuth();
+    const { setGuestMode } = useAuth();
 
     const handleGoogleSignIn = async () => {
         setError('');
@@ -21,15 +22,16 @@ export default function Login() {
             // Check if there's local data to sync
             if (hasLocalData()) {
                 setSyncing(true);
-                const localHabits = getLocalHabitsForSync().filter(h => !h.archived);
+                try {
+                    // Verify user is permitted before touching local data
+                    await getDocs(query(collection(db, 'users', result.user.uid, 'habits'), limit(1)));
 
-                if (localHabits.length > 0) {
-                    try {
-                        // Check if user has existing Firebase data
+                    const localHabits = getLocalHabitsForSync().filter(h => !h.archived);
+
+                    if (localHabits.length > 0) {
                         const existingHabits = await firebaseDb.getUserHabits(result.user.uid);
 
                         if (existingHabits.length > 0) {
-                            // Prompt user: merge or discard local?
                             const shouldMerge = confirm(
                                 `You have ${localHabits.length} local habit(s) and ${existingHabits.length} cloud habit(s).\n\n` +
                                 'Click OK to merge local habits with cloud data.\n' +
@@ -39,19 +41,20 @@ export default function Login() {
                             if (shouldMerge) {
                                 await syncLocalToFirebase(result.user.uid, localHabits);
                             }
+                            clearLocalData();
                         } else {
-                            // No existing cloud data, just upload local
                             await syncLocalToFirebase(result.user.uid, localHabits);
+                            clearLocalData();
                         }
-                    } catch (syncError) {
-                        console.error('Sync error:', syncError);
-                        // Don't block login on sync failure
+                    } else {
+                        clearLocalData();
                     }
+                } catch (syncError) {
+                    console.error('Sync error:', syncError);
+                    // Preserve local data on permission-denied or transient sync failure
+                } finally {
+                    setSyncing(false);
                 }
-
-                // Note: Don't clear local data here - AuthContext will clear it
-                // only after confirming user passes allowlist check
-                setSyncing(false);
             }
 
             navigate('/');

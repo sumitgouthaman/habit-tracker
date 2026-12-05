@@ -3,6 +3,7 @@ package com.sumitgouthaman.habittracker.data.repository
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.firestore
 import com.sumitgouthaman.habittracker.data.model.Habit
 import com.sumitgouthaman.habittracker.util.getPeriodKey
@@ -39,19 +40,15 @@ class HabitRepository {
         awaitClose { subscription.remove() }
     }
 
-    suspend fun getHabitsOnce(): List<Habit> {
+    suspend fun getHabitsOnce(source: Source = Source.DEFAULT): List<Habit> {
         val uid = auth.currentUser?.uid ?: return emptyList()
         val query = db.collection("users").document(uid)
             .collection("habits")
             .whereEqualTo("archived", false)
-            
-        return try {
-            val snapshot = query.get().await()
-            snapshot.documents.mapNotNull { doc ->
-                doc.toObject(Habit::class.java)?.copy(id = doc.id)
-            }
-        } catch (e: Exception) {
-            emptyList()
+
+        val snapshot = query.get(source).await()
+        return snapshot.documents.mapNotNull { doc ->
+            doc.toObject(Habit::class.java)?.copy(id = doc.id)
         }
     }
 

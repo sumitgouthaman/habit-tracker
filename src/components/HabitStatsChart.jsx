@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useMemo } from 'react';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell, ReferenceLine } from 'recharts';
 import { getPeriodKey } from '../lib/storage';
 import { getLogValue } from '../utils/habitUtils';
@@ -7,70 +7,54 @@ import { Check, X } from 'lucide-react';
 import { WEEK_STARTS_ON } from '../lib/constants';
 
 export default function HabitStatsChart({ habit, range }) {
-    const [data, setData] = useState([]);
+    const data = useMemo(() => {
+        const today = new Date();
+        let startDate;
+        const endDate = today;
+        let allTimePoints = [];
+        let dateFmt = 'daily';
+        let formatXAxis = (d) => format(d, 'd');
+        let formatTooltip = (d) => format(d, 'MMM d');
+        let formatShort = (d) => format(d, 'd');
+        let formatDayName = (d) => format(d, 'EEE');
 
-    // NO LOADING STATE NEEDED anymore because 'habit' already has the logs!
-    // But we still need to calculate the chart data on mount/change.
+        if (habit.type === 'weekly') {
+            startDate = subWeeks(today, 11);
+            dateFmt = 'weekly';
+            allTimePoints = eachWeekOfInterval({ start: startDate, end: endDate }, { weekStartsOn: WEEK_STARTS_ON });
+            formatXAxis = (d) => format(d, 'MMM d');
+            formatTooltip = (d) => `Week of ${format(d, 'MMM d')}`;
+            formatShort = (d) => format(d, 'd');
+            formatDayName = (d) => format(d, 'EEE');
+        } else if (habit.type === 'monthly') {
+            startDate = subMonths(today, 11);
+            dateFmt = 'monthly';
+            allTimePoints = eachMonthOfInterval({ start: startDate, end: endDate });
+            formatXAxis = (d) => format(d, 'MMM');
+            formatTooltip = (d) => format(d, 'MMMM yyyy');
+            formatShort = (d) => format(d, 'MMM');
+            formatDayName = (d) => format(d, 'MMM');
+        } else {
+            const daysToSub = range === '30d' ? 29 : 6;
+            startDate = subDays(today, daysToSub);
+            dateFmt = 'daily';
+            allTimePoints = eachDayOfInterval({ start: startDate, end: endDate });
+            formatXAxis = (d) => format(d, range === '7d' ? 'EEE' : 'dd');
+        }
 
-    useEffect(() => {
-        const calculateChartData = () => {
-            // Determine date range and interval based on habit type
-            const today = new Date();
-            let startDate, endDate = today;
-            let allTimePoints = [];
-            let dateFmt = 'daily';
-            let formatXAxis = (d) => format(d, 'd');
-            let formatTooltip = (d) => format(d, 'MMM d');
-            let formatShort = (d) => format(d, 'd');
-            let formatDayName = (d) => format(d, 'EEE');
+        return allTimePoints.map(point => {
+            const dateKey = getPeriodKey(point, dateFmt);
+            const value = getLogValue(habit, point);
 
-            if (habit.type === 'weekly') {
-                // Last 12 weeks
-                startDate = subWeeks(today, 11);
-                dateFmt = 'weekly';
-                allTimePoints = eachWeekOfInterval({ start: startDate, end: endDate }, { weekStartsOn: WEEK_STARTS_ON });
-                formatXAxis = (d) => format(d, 'MMM d');
-                formatTooltip = (d) => `Week of ${format(d, 'MMM d')}`;
-                formatShort = (d) => format(d, 'd');
-                formatDayName = (d) => format(d, 'EEE');
-            } else if (habit.type === 'monthly') {
-                // Last 12 months
-                startDate = subMonths(today, 11);
-                dateFmt = 'monthly';
-                allTimePoints = eachMonthOfInterval({ start: startDate, end: endDate });
-                formatXAxis = (d) => format(d, 'MMM');
-                formatTooltip = (d) => format(d, 'MMMM yyyy');
-                formatShort = (d) => format(d, 'MMM');
-                formatDayName = (d) => format(d, 'MMM');
-            } else {
-                // Daily: Last 7 or 30 days
-                const daysToSub = range === '30d' ? 29 : 6;
-                startDate = subDays(today, daysToSub);
-                dateFmt = 'daily';
-                allTimePoints = eachDayOfInterval({ start: startDate, end: endDate });
-                formatXAxis = (d) => format(d, range === '7d' ? 'EEE' : 'dd');
-            }
-
-            const chartData = allTimePoints.map(point => {
-                const dateKey = getPeriodKey(point, dateFmt);
-
-                // NEW LOGIC: Get value from habit.logs map using utils
-                const value = getLogValue(habit, point);
-
-                return {
-                    dateStr: formatTooltip(point),
-                    shortDate: formatShort(point),
-                    dayName: formatDayName(point),
-                    date: formatXAxis(point),
-                    fullDate: dateKey,
-                    value: value
-                };
-            });
-
-            setData(chartData);
-        };
-
-        calculateChartData();
+            return {
+                dateStr: formatTooltip(point),
+                shortDate: formatShort(point),
+                dayName: formatDayName(point),
+                date: formatXAxis(point),
+                fullDate: dateKey,
+                value: value
+            };
+        });
     }, [habit, range]);
 
     if (!data || data.length === 0) {

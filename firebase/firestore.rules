@@ -2,21 +2,41 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    function isValidHabit() {
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users/{userId}/habits
+    // Document ID: {habitId}
+    // Fields:
+    //   - id: string (required, must match {habitId})
+    //   - title: string (required, 1..60 chars)
+    //   - type: string (required, 'daily' | 'weekly' | 'monthly')
+    //   - targetCount: number (required, > 0 and <= 100000)
+    //   - createdAt: timestamp (required)
+    //   - archived: bool (required)
+    //   - logs: map (optional)
+    //   - increments: list (optional, <= 10 items)
+    //   - frequency: string (optional, <= 30 chars)
+    //   - derivedFrom: string (optional, <= 64 chars)
+    //
+    // ===============================================================
+
+    function isValidHabit(habitId) {
       let habit = request.resource.data;
       return habit.keys().hasOnly(['id', 'title', 'type', 'targetCount', 'createdAt', 'archived', 'logs', 'increments', 'frequency', 'derivedFrom']) &&
              // String Constraints
              habit.title is string && habit.title.size() > 0 && habit.title.size() <= 60 &&
              habit.type is string && (habit.type == 'daily' || habit.type == 'weekly' || habit.type == 'monthly') &&
-             habit.id is string &&
+             habit.id is string && habit.id == habitId &&
              // Optional Strings
-             ( !habit.keys().hasAny(['frequency']) || habit.frequency is string ) &&
+             ( !habit.keys().hasAny(['frequency']) || (habit.frequency is string && habit.frequency.size() <= 30) ) &&
              // Optional Arrays
-             ( !habit.keys().hasAny(['increments']) || habit.increments is list ) &&
+             ( !habit.keys().hasAny(['increments']) || (habit.increments is list && habit.increments.size() <= 10) ) &&
              // Optional derivedFrom
-             ( !habit.keys().hasAny(['derivedFrom']) || habit.derivedFrom is string ) &&
+             ( !habit.keys().hasAny(['derivedFrom']) || (habit.derivedFrom is string && habit.derivedFrom.size() <= 64) ) &&
              // Number Constraints
-             habit.targetCount is number && habit.targetCount > 0 &&
+             habit.targetCount is number && habit.targetCount > 0 && habit.targetCount <= 100000 &&
              // Timestamp Constraints
              habit.createdAt is timestamp &&
              // Boolean Constraints
@@ -27,15 +47,15 @@ service cloud.firestore {
 
     function isAllowedUser() {
       // Allowlist of emails. If empty, all users are allowed.
-      let allowedEmails = []; 
-      return allowedEmails.size() == 0 || (request.auth.token.email in allowedEmails);
+      let allowedEmails = [];
+      return allowedEmails.size() == 0 || (request.auth.token.email_verified == true && request.auth.token.email in allowedEmails);
     }
 
     match /users/{userId} {
       match /habits/{habitId} {
         allow read: if request.auth != null && request.auth.uid == userId && isAllowedUser();
-        allow create: if request.auth != null && request.auth.uid == userId && isAllowedUser() && isValidHabit();
-        allow update: if request.auth != null && request.auth.uid == userId && isAllowedUser() && isValidHabit();
+        allow create: if request.auth != null && request.auth.uid == userId && isAllowedUser() && isValidHabit(habitId);
+        allow update: if request.auth != null && request.auth.uid == userId && isAllowedUser() && isValidHabit(habitId);
         allow delete: if request.auth != null && request.auth.uid == userId && isAllowedUser();
       }
     }

@@ -43,10 +43,10 @@ A simple Habit Tracker without ads or in-app purchases. I couldn't find one that
 
 -   **Frontend**: React, Vite, GitHub Pages
 -   **Backend**: Firebase (Firestore, Auth)
--   **Styling**: CSS Modules
+-   **Styling**: Vanilla CSS (Custom Properties & Glassmorphism)
 -   **Icons**: Lucide React
 -   **Wear OS**: Kotlin, Jetpack Compose
--   **Pebble**: C (Pebble SDK 4.33, Emery 200x228, Basalt, Chalk), PebbleKit JS
+-   **Pebble**: C (Pebble SDK 4.33, Emery 200x228, Basalt, Chalk, Diorite, Aplite), PebbleKit JS
 
 ## Getting Started
 

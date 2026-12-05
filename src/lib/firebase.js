@@ -7,8 +7,7 @@ import {
     persistentMultipleTabManager
 } from "firebase/firestore";
 
-// Your web app's Firebase configuration
-// TODO: Replace with user's config
+// Web app Firebase configuration
 const firebaseConfig = {
     apiKey: "AIzaSyA2H2APerJH9BQnDIhv0JGaYTNoNWRn-1E",
     authDomain: "habittracker-b6ec8.firebaseapp.com",

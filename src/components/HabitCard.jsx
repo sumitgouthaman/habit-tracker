@@ -1,30 +1,38 @@
-import { Check, Plus, Clock, Link } from 'lucide-react';
+import { Check, Clock, Link } from 'lucide-react';
 import { useHabits } from '../context/HabitContext';
 import { useState, useEffect, useRef } from 'react';
-import clsx from 'clsx';
-import { format, isSameDay, differenceInHours, differenceInMinutes, endOfDay, isToday } from 'date-fns';
-import { EVENING_WARNING_HOUR, DEBOUNCE_DELAY_MS, STREAK_MILESTONES } from '../lib/constants';
+import { differenceInHours, differenceInMinutes, endOfDay, isToday } from 'date-fns';
+import { EVENING_WARNING_HOUR, STREAK_MILESTONES } from '../lib/constants';
 import { calculateStreak } from '../utils/habitUtils';
 import ConfettiCelebration from './ConfettiCelebration';
 
-export default function HabitCard({ habit, log, date, onEdit, onClick, isDerived }) {
+export default function HabitCard({ habit, log, date, onClick, isDerived }) {
     const { storage } = useHabits();
-    const [loading, setLoading] = useState(false);
 
-    // Optimistic UI state
-    const [currentValue, setCurrentValue] = useState(log?.value || 0);
-
-    // Sync local state when log prop updates
-    useEffect(() => {
-        if (log) {
-            setCurrentValue(log.value);
-        } else {
-            setCurrentValue(0);
-        }
-    }, [log]);
+    // Optimistic UI override tied to the current log reference (resets automatically when log updates)
+    const [optimistic, setOptimistic] = useState(null);
+    const currentValue = optimistic && optimistic.logRef === log
+        ? optimistic.value
+        : (log?.value || 0);
 
     const target = habit.targetCount || 1;
     const isCompleted = currentValue >= target;
+
+    const progress = Math.min((currentValue / target) * 100, 100);
+    const multiplier = currentValue / target;
+    const isOverachieved = multiplier > 1;
+
+    const [isMultiplierAnimating, setIsMultiplierAnimating] = useState(false);
+    const multiplierTimerRef = useRef(null);
+    const [celebratingMilestone, setCelebratingMilestone] = useState(null);
+
+    useEffect(() => {
+        return () => {
+            if (multiplierTimerRef.current) {
+                clearTimeout(multiplierTimerRef.current);
+            }
+        };
+    }, []);
 
     // Save to database - called directly on user action
     const saveUpdate = (newValue) => {
@@ -33,58 +41,29 @@ export default function HabitCard({ habit, log, date, onEdit, onClick, isDerived
         });
     };
 
-    const handleUpdate = (newValue) => {
-        // Prevent going below 0
-        if (newValue < 0) newValue = 0;
-        setCurrentValue(newValue);
-        // Save immediately instead of debouncing
+    const handleUpdate = (rawNewValue) => {
+        const newValue = rawNewValue < 0 ? 0 : rawNewValue;
+        const prevCompleted = currentValue >= target;
+        const nextCompleted = newValue >= target;
+        const prevMultiplierLevel = Math.floor(currentValue / target);
+        const nextMultiplierLevel = Math.floor(newValue / target);
+
+        setOptimistic({ logRef: log, value: newValue });
         saveUpdate(newValue);
-    };
 
-    const progress = Math.min((currentValue / target) * 100, 100);
-    const multiplier = currentValue / target;
-    const isOverachieved = multiplier > 1;
-    const multiplierLevel = Math.floor(multiplier); // 2, 3, 4, etc.
-
-    // Track multiplier level changes for animation
-    const prevMultiplierLevel = useRef(multiplierLevel);
-    const [isMultiplierAnimating, setIsMultiplierAnimating] = useState(false);
-
-    useEffect(() => {
-        // Trigger animation when multiplier crosses a new integer threshold
-        if (multiplierLevel > prevMultiplierLevel.current && multiplierLevel >= 2) {
+        if (nextMultiplierLevel > prevMultiplierLevel && nextMultiplierLevel >= 2) {
             setIsMultiplierAnimating(true);
-            const timer = setTimeout(() => setIsMultiplierAnimating(false), 600);
-            return () => clearTimeout(timer);
-        }
-        prevMultiplierLevel.current = multiplierLevel;
-    }, [multiplierLevel]);
-
-    // Streak milestone celebration (only for daily habits on today)
-    const [celebratingMilestone, setCelebratingMilestone] = useState(null);
-    const prevWasCompleted = useRef(log?.completed || false);
-
-    useEffect(() => {
-        // Only check for milestones on daily habits and for today
-        if (habit.type !== 'daily' || !isToday(date)) {
-            prevWasCompleted.current = isCompleted;
-            return;
+            if (multiplierTimerRef.current) clearTimeout(multiplierTimerRef.current);
+            multiplierTimerRef.current = setTimeout(() => setIsMultiplierAnimating(false), 600);
         }
 
-        // Check if we just transitioned from incomplete to complete
-        const justCompleted = isCompleted && !prevWasCompleted.current;
-        prevWasCompleted.current = isCompleted;
-
-        if (justCompleted) {
-            // Calculate the new streak assuming today is complete (optimistic UI)
+        if (habit.type === 'daily' && isToday(date) && nextCompleted && !prevCompleted) {
             const newStreak = calculateStreak(habit, true);
-
-            // Check if we hit a milestone
             if (STREAK_MILESTONES.includes(newStreak)) {
                 setCelebratingMilestone(newStreak);
             }
         }
-    }, [isCompleted, habit, date]);
+    };
 
     // Time remaining warning for incomplete daily habits after 9pm
     const now = new Date();
@@ -110,11 +89,7 @@ export default function HabitCard({ habit, log, date, onEdit, onClick, isDerived
                 />
             )}
 
-            <div className={clsx(
-                "glass-panel",
-                "transition-all duration-300",
-                isCompleted ? "border-green-500/30 bg-green-500/10" : "hover:bg-white/5"
-            )} onClick={() => onClick && onClick(habit)} style={{
+            <div className={isCompleted ? 'glass-panel habit-card habit-card--completed' : 'glass-panel habit-card'} onClick={() => onClick && onClick(habit)} style={{
                 padding: '1.25rem',
                 marginBottom: '1rem',
                 position: 'relative',

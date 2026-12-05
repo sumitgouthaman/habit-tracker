@@ -10,7 +10,9 @@ lerna-debug.log*
 node_modules
 dist
 dist-ssr
-dist-ssr
+android/build
+android/app/build
+pebble/build
 *.local
 .firebase
 .firebaserc.local

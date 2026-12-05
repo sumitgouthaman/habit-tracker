@@ -1,9 +1,11 @@
 import { useState } from 'react';
 import { useHabits } from '../context/HabitContext';
 import { X, Trash2, Link } from 'lucide-react';
+import { format, isSameDay, startOfWeek } from 'date-fns';
+import { WEEK_STARTS_ON } from '../lib/constants';
 
-export default function EditHabitForm({ habit, log, date, onClose, onLogUpdate }) {
-    const { updateHabitInState, removeHabitFromState, habits, storage } = useHabits();
+export default function EditHabitForm({ habit, log, date, onClose }) {
+    const { habits, storage } = useHabits();
 
     const [title, setTitle] = useState(habit.title);
     const [targetCount, setTargetCount] = useState(habit.targetCount);
@@ -20,41 +22,83 @@ export default function EditHabitForm({ habit, log, date, onClose, onLogUpdate }
         background: 'rgba(0,0,0,0.2)',
         border: '1px solid var(--glass-border)',
         borderRadius: '8px',
-        color: 'white',
-        outline: 'none'
+        color: 'white'
+    };
+
+    const getValueLabel = () => {
+        if (habit.type === 'weekly') {
+            const weekStart = startOfWeek(date, { weekStartsOn: WEEK_STARTS_ON });
+            return `Value (Week of ${format(weekStart, 'MMM d')})`;
+        }
+        if (habit.type === 'monthly') {
+            return `Value (${format(date, 'MMMM yyyy')})`;
+        }
+        return isSameDay(date, new Date())
+            ? "Today's Value"
+            : `Value (${format(date, 'MMM d, yyyy')})`;
+    };
+
+    const validate = () => {
+        const parsedTarget = Number.parseInt(targetCount, 10);
+        if (!Number.isInteger(parsedTarget) || parsedTarget < 1) {
+            return 'Target must be a positive whole number.';
+        }
+
+        if (isDerived && sourceHabit) {
+            if (sourceHabit.type === habit.type && parsedTarget <= sourceHabit.targetCount) {
+                return `Target must be greater than the source habit's target (${sourceHabit.targetCount}).`;
+            }
+            if (sourceHabit.type === 'daily' && habit.type === 'weekly' && parsedTarget > 7) {
+                return 'Weekly target derived from a daily habit cannot exceed 7 days.';
+            }
+            if (sourceHabit.type === 'daily' && habit.type === 'monthly' && parsedTarget > 31) {
+                return 'Monthly target derived from a daily habit cannot exceed 31 days.';
+            }
+            if (sourceHabit.type === 'weekly' && habit.type === 'monthly' && parsedTarget > 5) {
+                return 'Monthly target derived from a weekly habit cannot exceed 5 weeks.';
+            }
+        }
+
+        if (!isDerived) {
+            const parsedVal = Number.parseInt(currentValue, 10);
+            if (!Number.isInteger(parsedVal) || parsedVal < 0) {
+                return 'Value must be 0 or greater.';
+            }
+        }
+
+        return null;
     };
 
     const handleSubmit = async (e) => {
         e.preventDefault();
         if (!title.trim() || submitting) return;
 
+        const validationError = validate();
+        if (validationError) {
+            alert(validationError);
+            return;
+        }
+
         setSubmitting(true);
         try {
-            const updates = { title, targetCount: parseInt(targetCount) };
+            const parsedTarget = Number.parseInt(targetCount, 10);
+            const updates = { title: title.trim(), targetCount: parsedTarget };
 
             if (!isDerived) {
                 let increments = [];
                 if (incrementsStr) {
                     increments = incrementsStr.split(',')
-                        .map(s => parseInt(s.trim()))
+                        .map(s => Number.parseInt(s.trim(), 10))
                         .filter(n => !isNaN(n) && n > 0);
                 }
                 updates.increments = increments;
             }
 
             await storage.updateHabit(habit.id, updates);
-            updateHabitInState(habit.id, updates);
 
             if (!isDerived) {
-                const val = parseInt(currentValue);
+                const val = Number.parseInt(currentValue, 10);
                 await storage.updateLog(habit.id, date, val, updates.targetCount, habit.type);
-                if (onLogUpdate) {
-                    onLogUpdate(habit.id, {
-                        habitId: habit.id,
-                        value: val,
-                        completed: val >= updates.targetCount,
-                    });
-                }
             }
 
             onClose();
@@ -67,12 +111,15 @@ export default function EditHabitForm({ habit, log, date, onClose, onLogUpdate }
     };
 
     const handleDelete = async () => {
-        if (!window.confirm("Are you sure you want to delete this habit? This cannot be undone.")) return;
+        const derivedChildren = habits.filter(h => h.derivedFrom === habit.id);
+        const warningMsg = derivedChildren.length > 0
+            ? `Are you sure you want to delete this habit? This will also delete ${derivedChildren.length} derived habit(s) linked to it. This cannot be undone.`
+            : "Are you sure you want to delete this habit? This cannot be undone.";
+        if (!window.confirm(warningMsg)) return;
 
         setSubmitting(true);
         try {
             await storage.deleteHabit(habit.id);
-            removeHabitFromState(habit.id);
             onClose();
         } catch (err) {
             console.error(err);
@@ -154,7 +201,7 @@ export default function EditHabitForm({ habit, log, date, onClose, onLogUpdate }
                     {!isDerived && (
                         <>
                             <div style={{ marginBottom: '1rem' }}>
-                                <label style={{ display: 'block', marginBottom: '0.5rem', fontSize: '0.9rem', color: 'var(--color-primary)' }}>Today's Value</label>
+                                <label style={{ display: 'block', marginBottom: '0.5rem', fontSize: '0.9rem', color: 'var(--color-primary)' }}>{getValueLabel()}</label>
                                 <input
                                     type="number"
                                     min="0"

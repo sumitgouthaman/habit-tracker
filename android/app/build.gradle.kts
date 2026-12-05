@@ -14,8 +14,8 @@ android {
         applicationId = "com.sumitgouthaman.habittracker"
         minSdk = 30
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1.0"
 
     }
 
@@ -45,15 +45,10 @@ android {
 }
 
 dependencies {
-    implementation(libs.play.services.wearable)
     implementation(platform(libs.compose.bom))
     implementation(libs.ui)
-    implementation(libs.ui.graphics)
-    implementation(libs.ui.tooling.preview)
     implementation(libs.compose.material3)
     implementation(libs.compose.foundation)
-    implementation(libs.compose.ui.tooling)
-    implementation(libs.wear.tooling.preview)
     implementation(libs.activity.compose)
     implementation(libs.core.splashscreen)
     implementation(platform(libs.firebase.bom))
@@ -67,6 +62,7 @@ dependencies {
     implementation(libs.lifecycle.runtime.compose)
     implementation(libs.material.icons.core)
     implementation(libs.datastore.preferences)
+    testImplementation(libs.junit)
     androidTestImplementation(platform(libs.compose.bom))
     androidTestImplementation(libs.ui.test.junit4)
     debugImplementation(libs.ui.tooling)

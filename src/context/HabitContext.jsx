@@ -6,58 +6,60 @@ const HabitContext = createContext();
 
 export function HabitProvider({ children }) {
     const { user, isGuest } = useAuth();
-    const [habits, setHabits] = useState([]);
-    const [loading, setLoading] = useState(true);
-    const [error, setError] = useState(null);
+    const [subscriptionState, setSubscriptionState] = useState({
+        habits: [],
+        loadedKey: null,
+        error: null
+    });
 
-    // Create storage interface based on user state
     const storage = useMemo(() => {
         return createStorageInterface(user?.uid);
     }, [user?.uid]);
 
+    const activeKey = user ? user.uid : (isGuest ? "guest" : null);
+
     useEffect(() => {
+        if (!activeKey) return;
+
+        let active = true;
         let unsubscribe;
 
-        // Only subscribe if user is logged in OR in guest mode
-        if (user || isGuest) {
-            setLoading(true);
-            setError(null);
-
-            try {
-                unsubscribe = storage.subscribeToHabits((data) => {
-                    setHabits(data);
-                    setLoading(false);
+        try {
+            unsubscribe = storage.subscribeToHabits((data) => {
+                if (!active) return;
+                setSubscriptionState({
+                    habits: data,
+                    loadedKey: activeKey,
+                    error: null
                 });
-            } catch (err) {
-                console.error("Error subscribing to habits:", err);
-                setError(err.message);
-                setLoading(false);
-            }
-        } else {
-            setHabits([]);
-            setLoading(false);
+            });
+        } catch (err) {
+            console.error("Error subscribing to habits:", err);
+            Promise.resolve().then(() => {
+                if (!active) return;
+                setSubscriptionState({
+                    habits: [],
+                    loadedKey: activeKey,
+                    error: err.message
+                });
+            });
         }
 
         return () => {
+            active = false;
             if (unsubscribe) unsubscribe();
         };
-    }, [user, isGuest, storage]);
+    }, [activeKey, storage]);
 
-    // Legacy helpers - kept for compatibility but effectively no-ops for state 
-    // since the subscription handles updates.
-    const addHabitToState = () => { };
-    const removeHabitFromState = () => { };
-    const updateHabitInState = () => { };
+    const habits = activeKey ? subscriptionState.habits : [];
+    const loading = Boolean(activeKey) && subscriptionState.loadedKey !== activeKey;
+    const error = activeKey ? subscriptionState.error : null;
 
     const value = {
         habits,
         loading,
         error,
-        storage, // Expose storage interface for components to use
-        refreshHabits: () => { }, // No-op
-        addHabitToState,
-        removeHabitFromState,
-        updateHabitInState
+        storage
     };
 
     return (
@@ -71,6 +73,4 @@ export function useHabits() {
     return useContext(HabitContext);
 }
 
-// Re-export getPeriodKey for convenience
 export { getPeriodKey };
-

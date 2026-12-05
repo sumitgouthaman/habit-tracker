@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { auth } from '../lib/firebase';
 import { useHabits, getPeriodKey } from '../context/HabitContext';
@@ -24,7 +24,9 @@ export default function Dashboard() {
 
   const dateInputRef = useRef(null);
   const touchStartX = useRef(null);
+  const touchStartY = useRef(null);
   const touchEndX = useRef(null);
+  const touchEndY = useRef(null);
 
   const handleDateChange = (e) => {
     if (e.target.value) {
@@ -47,24 +49,39 @@ export default function Dashboard() {
 
   const handleTouchStart = (e) => {
     touchEndX.current = null;
+    touchEndY.current = null;
     touchStartX.current = e.targetTouches[0].clientX;
+    touchStartY.current = e.targetTouches[0].clientY;
   };
 
   const handleTouchMove = (e) => {
     touchEndX.current = e.targetTouches[0].clientX;
+    touchEndY.current = e.targetTouches[0].clientY;
   };
 
   const handleTouchEnd = () => {
-    if (!touchStartX.current || !touchEndX.current) return;
-    const distance = touchStartX.current - touchEndX.current;
+    if (
+      touchStartX.current === null ||
+      touchEndX.current === null ||
+      touchStartY.current === null ||
+      touchEndY.current === null
+    ) {
+      return;
+    }
+    const deltaX = touchStartX.current - touchEndX.current;
+    const deltaY = touchStartY.current - touchEndY.current;
     const swipeThreshold = 50;
-    if (distance > swipeThreshold) {
-      handleNextDay();
-    } else if (distance < -swipeThreshold) {
-      handlePrevDay();
+    if (Math.abs(deltaX) > swipeThreshold && Math.abs(deltaX) > Math.abs(deltaY) * 1.5) {
+      if (deltaX > 0) {
+        handleNextDay();
+      } else {
+        handlePrevDay();
+      }
     }
     touchStartX.current = null;
+    touchStartY.current = null;
     touchEndX.current = null;
+    touchEndY.current = null;
   };
 
   const handleSignOut = () => {
@@ -237,11 +254,10 @@ export default function Dashboard() {
         ) : (
           dailyHabits.map(habit => (
             <HabitCard
-              key={`${habit.id} -${format(currentDate, 'yyyy-MM-dd')} `}
+              key={`${habit.id}-${format(currentDate, 'yyyy-MM-dd')}`}
               habit={habit}
               log={getHabitLogForView(habit)}
               date={currentDate}
-              onEdit={setEditingHabit}
               onClick={() => setSelectedHabit(habit)}
               isDerived={!!habit.derivedFrom}
             />
@@ -256,11 +272,10 @@ export default function Dashboard() {
             <h3 style={{ marginBottom: '1rem', opacity: 0.8 }}>Weekly Goals</h3>
             {weeklyHabits.map(habit => (
               <HabitCard
-                key={`${habit.id} -${format(currentDate, 'yyyy-MM-dd')} `}
+                key={`${habit.id}-${format(currentDate, 'yyyy-MM-dd')}`}
                 habit={habit}
                 log={getHabitLogForView(habit)}
                 date={currentDate}
-                onEdit={setEditingHabit}
                 onClick={() => setSelectedHabit(habit)}
                 isDerived={!!habit.derivedFrom}
               />
@@ -276,11 +291,10 @@ export default function Dashboard() {
             <h3 style={{ marginBottom: '1rem', opacity: 0.8 }}>Monthly Goals</h3>
             {monthlyHabits.map(habit => (
               <HabitCard
-                key={`${habit.id} -${format(currentDate, 'yyyy-MM-dd')} `}
+                key={`${habit.id}-${format(currentDate, 'yyyy-MM-dd')}`}
                 habit={habit}
                 log={getHabitLogForView(habit)}
                 date={currentDate}
-                onEdit={setEditingHabit}
                 onClick={() => setSelectedHabit(habit)}
                 isDerived={!!habit.derivedFrom}
               />
@@ -321,36 +335,37 @@ export default function Dashboard() {
       }
 
       {
-        editingHabit && (
-          <EditHabitForm
-            habit={editingHabit}
-            log={getHabitLogForView(editingHabit)}
-            date={currentDate}
-            onClose={() => setEditingHabit(null)}
-            onLogUpdate={() => {
-              // No-op for local state in this new architecture, 
-              // as Firestore listener in HabitContext will auto-update 'habits' prop
-              // which re-renders this component.
-            }}
-          />
-        )
+        editingHabit && (() => {
+          const liveEditingHabit = habits.find(h => h.id === editingHabit.id) || editingHabit;
+          return (
+            <EditHabitForm
+              habit={liveEditingHabit}
+              log={getHabitLogForView(liveEditingHabit)}
+              date={currentDate}
+              onClose={() => setEditingHabit(null)}
+            />
+          );
+        })()
       }
 
       {
-        selectedHabit && (
-          <HabitDetails
-            habit={selectedHabit}
-            onClose={() => setSelectedHabit(null)}
-            onEdit={(habit) => {
-              setSelectedHabit(null);
-              setEditingHabit(habit);
-            }}
-            onDayClick={(date) => {
-              setCurrentDate(date);
-              setSelectedHabit(null);
-            }}
-          />
-        )
+        selectedHabit && (() => {
+          const liveSelectedHabit = habits.find(h => h.id === selectedHabit.id) || selectedHabit;
+          return (
+            <HabitDetails
+              habit={liveSelectedHabit}
+              onClose={() => setSelectedHabit(null)}
+              onEdit={(habit) => {
+                setSelectedHabit(null);
+                setEditingHabit(habit);
+              }}
+              onDayClick={(date) => {
+                setCurrentDate(date);
+                setSelectedHabit(null);
+              }}
+            />
+          );
+        })()
       }
     </div >
   );

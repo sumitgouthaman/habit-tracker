@@ -1,16 +1,11 @@
 import { Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
-// Pages will be imported here
+import { HabitProvider } from './context/HabitContext';
 import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
-
-import BottomNav from './components/BottomNav';
 import Stats from './pages/Stats';
 import Settings from './pages/Settings';
-
-import { auth } from './lib/firebase';
-import { signOut } from 'firebase/auth';
-
+import BottomNav from './components/BottomNav';
 import OfflineIndicator from './components/OfflineIndicator';
 import UpdatePrompt from './components/UpdatePrompt';
 
@@ -50,8 +45,6 @@ function PrivateLayout({ children }) {
     </>
   );
 }
-
-import { HabitProvider } from './context/HabitContext';
 
 function App() {
   return (

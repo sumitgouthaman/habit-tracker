@@ -220,6 +220,7 @@ static void window_load(Window *window) {
 static void window_unload(Window *window) {
   cancel_timers();
   comm_set_reminder_result_callback(NULL);
+  comm_set_error_callback(NULL);
   if (s_canvas_layer) {
     layer_destroy(s_canvas_layer);
     s_canvas_layer = NULL;

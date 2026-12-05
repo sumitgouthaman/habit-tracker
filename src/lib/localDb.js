@@ -1,25 +1,15 @@
-import { format, startOfWeek, startOfMonth } from "date-fns";
-import { WEEK_STARTS_ON } from "./constants";
+import { getPeriodKey } from "../utils/habitUtils.js";
 
 const STORAGE_KEY = "habitTracker_habits";
 const GUEST_MODE_KEY = "habitTracker_guestMode";
+
+export { getPeriodKey };
 
 // --- Helpers ---
 
 // Generate a unique ID (similar to Firestore auto-generated IDs)
 const generateId = () => {
-    return 'local_' + Date.now().toString(36) + Math.random().toString(36).substr(2, 9);
-};
-
-// Period key generator (same as db.js for consistency)
-export const getPeriodKey = (date, type) => {
-    if (type === 'weekly') {
-        return format(startOfWeek(date, { weekStartsOn: WEEK_STARTS_ON }), 'yyyy-MM-dd');
-    }
-    if (type === 'monthly') {
-        return format(startOfMonth(date), 'yyyy-MM');
-    }
-    return format(date, 'yyyy-MM-dd'); // Daily
+    return 'local_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 11);
 };
 
 // --- Storage Helpers ---
@@ -139,8 +129,14 @@ export async function updateHabit(habitId, updates) {
 }
 
 export async function deleteHabit(habitId) {
-    // Logical delete (archive)
-    await updateHabit(habitId, { archived: true });
+    // Logical delete (archive) along with any derived children
+    const habits = getStoredHabits();
+    const updated = habits.map(h =>
+        h.id === habitId || h.derivedFrom === habitId
+            ? { ...h, archived: true }
+            : h
+    );
+    setStoredHabits(updated);
 }
 
 // --- Log Operations ---
@@ -168,7 +164,7 @@ export async function updateLog(habitId, date, value, targetCount, type = 'daily
 // --- Data Management ---
 
 export async function exportUserData() {
-    const habits = await getUserHabits();
+    const habits = await getAllHabits();
     return {
         version: 1,
         exportedAt: new Date().toISOString(),

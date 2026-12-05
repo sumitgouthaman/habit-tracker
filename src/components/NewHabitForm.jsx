@@ -4,8 +4,6 @@ import { X, Link } from 'lucide-react';
 
 import { MAX_HABITS } from '../lib/constants';
 
-const TYPE_ORDER = { daily: 0, weekly: 1, monthly: 2 };
-
 // Types that are valid as the derived type for a given source type
 function allowedDerivedTypes(sourceType) {
     if (sourceType === 'daily') return ['daily', 'weekly', 'monthly'];
@@ -15,7 +13,7 @@ function allowedDerivedTypes(sourceType) {
 }
 
 export default function NewHabitForm({ onClose }) {
-    const { addHabitToState, habits, storage } = useHabits();
+    const { habits, storage } = useHabits();
     const [title, setTitle] = useState('');
     const [type, setType] = useState('daily');
     const [targetCount, setTargetCount] = useState(1);
@@ -45,13 +43,9 @@ export default function NewHabitForm({ onClose }) {
         const src = sourceHabits.find(h => h.id === id);
         if (src) {
             const allowed = allowedDerivedTypes(src.type);
-            if (!allowed.includes(type)) setType(allowed[0]);
-            // For same-type, default target to source target + 1; for cross-type default to a reasonable value
-            if (src.type === type || allowed[0] === src.type) {
-                setTargetCount(src.targetCount + 1);
-            } else {
-                setTargetCount(1);
-            }
+            const nextType = allowed.includes(type) ? type : allowed[0];
+            setType(nextType);
+            setTargetCount(nextType === src.type ? src.targetCount + 1 : 1);
         }
     };
 
@@ -76,14 +70,27 @@ export default function NewHabitForm({ onClose }) {
     };
 
     const validate = () => {
+        const parsedTarget = Number.parseInt(targetCount, 10);
+        if (!Number.isInteger(parsedTarget) || parsedTarget < 1) {
+            return 'Target must be a positive whole number.';
+        }
+
         if (isDerived) {
             if (!sourceHabitId) return 'Please select a source habit.';
             if (!sourceHabit) return 'Source habit not found.';
             if (!allowedDerivedTypes(sourceHabit.type).includes(type)) return 'Invalid type for this source habit.';
-            if (sourceHabit.type === type && parseInt(targetCount) <= sourceHabit.targetCount) {
+            if (sourceHabit.type === type && parsedTarget <= sourceHabit.targetCount) {
                 return `Target must be greater than the source habit's target (${sourceHabit.targetCount}).`;
             }
-            if (parseInt(targetCount) < 1) return 'Target must be at least 1.';
+            if (sourceHabit.type === 'daily' && type === 'weekly' && parsedTarget > 7) {
+                return 'Weekly target derived from a daily habit cannot exceed 7 days.';
+            }
+            if (sourceHabit.type === 'daily' && type === 'monthly' && parsedTarget > 31) {
+                return 'Monthly target derived from a daily habit cannot exceed 31 days.';
+            }
+            if (sourceHabit.type === 'weekly' && type === 'monthly' && parsedTarget > 5) {
+                return 'Monthly target derived from a weekly habit cannot exceed 5 weeks.';
+            }
         }
         return null;
     };
@@ -101,9 +108,9 @@ export default function NewHabitForm({ onClose }) {
         setSubmitting(true);
         try {
             const habitData = {
-                title,
+                title: title.trim(),
                 type,
-                targetCount: parseInt(targetCount),
+                targetCount: Number.parseInt(targetCount, 10),
                 increments: [],
                 frequency: 'everyday'
             };
@@ -114,13 +121,12 @@ export default function NewHabitForm({ onClose }) {
                 const incrementsInput = e.target.elements.increments?.value || '';
                 if (incrementsInput) {
                     habitData.increments = incrementsInput.split(',')
-                        .map(s => parseInt(s.trim()))
+                        .map(s => Number.parseInt(s.trim(), 10))
                         .filter(n => !isNaN(n) && n > 0);
                 }
             }
 
-            const newId = await storage.createHabit(habitData);
-            addHabitToState({ ...habitData, id: newId, logs: {} });
+            await storage.createHabit(habitData);
             onClose();
         } catch (err) {
             console.error(err);
@@ -137,7 +143,6 @@ export default function NewHabitForm({ onClose }) {
         border: '1px solid var(--glass-border)',
         borderRadius: '8px',
         color: 'white',
-        outline: 'none',
         boxSizing: 'border-box'
     };
 

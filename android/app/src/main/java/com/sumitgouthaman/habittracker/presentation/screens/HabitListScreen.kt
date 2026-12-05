@@ -3,6 +3,7 @@ package com.sumitgouthaman.habittracker.presentation.screens
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
+import android.text.format.DateFormat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -148,7 +149,7 @@ fun HabitListScreen(
                                     transformation = SurfaceTransformation(transformationSpec),
                                 ) { Text("Daily Goals") }
                             }
-                            items(daily) { habit ->
+                            items(daily, key = { it.id }) { habit ->
                                 HabitCard(
                                     habit = habit,
                                     date = currentDate,
@@ -171,7 +172,7 @@ fun HabitListScreen(
                                     transformation = SurfaceTransformation(transformationSpec),
                                 ) { Text("Weekly Goals") }
                             }
-                            items(weekly) { habit ->
+                            items(weekly, key = { it.id }) { habit ->
                                 HabitCard(
                                     habit = habit,
                                     date = currentDate,
@@ -194,7 +195,7 @@ fun HabitListScreen(
                                     transformation = SurfaceTransformation(transformationSpec),
                                 ) { Text("Monthly Goals") }
                             }
-                            items(monthly) { habit ->
+                            items(monthly, key = { it.id }) { habit ->
                                 HabitCard(
                                     habit = habit,
                                     date = currentDate,
@@ -339,13 +340,18 @@ private fun ReminderTimeItem(
 
     val hour by settingsRepo.reminderHour.collectAsState(initial = 9)
     val minute by settingsRepo.reminderMinute.collectAsState(initial = 0)
-    val amPm = if (hour < 12) "AM" else "PM"
-    val displayHour = when {
-        hour == 0 -> 12
-        hour > 12 -> hour - 12
-        else -> hour
+    val context = LocalContext.current
+    val timeStr = if (DateFormat.is24HourFormat(context)) {
+        String.format("%02d:%02d", hour, minute)
+    } else {
+        val amPm = if (hour < 12) "AM" else "PM"
+        val displayHour = when {
+            hour == 0 -> 12
+            hour > 12 -> hour - 12
+            else -> hour
+        }
+        String.format("%d:%02d %s", displayHour, minute, amPm)
     }
-    val timeStr = String.format("%d:%02d %s", displayHour, minute, amPm)
 
     Card(
         onClick = onOpenTimePicker,
@@ -547,47 +553,58 @@ private fun CountHabitCard(
         .take(4)
 
     Card(
-        onClick = { if (!isDerived) onIncrement(incrementValues.first()) },
+        onClick = {},
         modifier = modifier,
         transformation = transformation,
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainer,
         ),
     ) {
-        Text(
-            text = habit.title,
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(Modifier.height(2.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                Text(
+                    text = habit.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(2.dp))
 
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = "$currentValue / ${habit.targetCount}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (isDerived) {
-                Spacer(Modifier.width(4.dp))
-                AutoBadge()
-            }
-            if (multiplier >= 1) {
-                Spacer(Modifier.width(6.dp))
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(InProgressAmber)
-                        .padding(horizontal = 5.dp, vertical = 1.dp),
-                ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = "${multiplier}x",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.Black,
+                        text = "$currentValue / ${habit.targetCount}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (isDerived) {
+                        Spacer(Modifier.width(4.dp))
+                        AutoBadge()
+                    }
+                    if (multiplier >= 2) {
+                        Spacer(Modifier.width(6.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(InProgressAmber)
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                        ) {
+                            Text(
+                                text = "${multiplier}x",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.Black,
+                            )
+                        }
+                    }
                 }
+            }
+            if (isCompleted) {
+                CheckIndicator(isCompleted = true)
             }
         }
 
@@ -597,8 +614,11 @@ private fun CountHabitCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceEvenly,
             ) {
+                if (currentValue > 0) {
+                    ActionChipButton(label = "-1", onClick = { onIncrement(-1) })
+                }
                 incrementValues.forEach { amount ->
-                    IncrementButton(amount = amount, onClick = { onIncrement(amount) })
+                    ActionChipButton(label = "+$amount", onClick = { onIncrement(amount) })
                 }
             }
         }
@@ -626,17 +646,17 @@ private fun AutoBadge() {
 }
 
 @Composable
-private fun IncrementButton(amount: Int, onClick: () -> Unit) {
+private fun ActionChipButton(label: String, onClick: () -> Unit) {
     Box(
         modifier = Modifier
-            .size(40.dp)
+            .size(36.dp)
             .clip(CircleShape)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text = "+$amount",
+            text = label,
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.Medium,
             color = MaterialTheme.colorScheme.onSurface,

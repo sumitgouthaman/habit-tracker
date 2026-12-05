@@ -86,20 +86,29 @@ static void header_update_proc(Layer *layer, GContext *ctx) {
   int bar_x = 12;
   int bar_w = bounds.size.w - 24;
 
-  // Track background
-  graphics_context_set_fill_color(ctx, PBL_IF_COLOR_ELSE(GColorDarkGray, GColorWhite));
+  // Track background & fill
+#if defined(PBL_COLOR)
+  graphics_context_set_fill_color(ctx, GColorDarkGray);
   graphics_fill_rect(ctx, GRect(bar_x, bar_y, bar_w, bar_h), 2, GCornersAll);
 
-  // Fill
   if (s_habit->target_count > 0 && s_habit->current_value > 0) {
     int fill_w = (s_habit->current_value * bar_w) / s_habit->target_count;
     if (fill_w > bar_w) fill_w = bar_w;
-    GColor fill_color = s_habit->is_completed ?
-      PBL_IF_COLOR_ELSE(GColorKellyGreen, GColorWhite) :
-      PBL_IF_COLOR_ELSE(GColorChromeYellow, GColorWhite);
+    GColor fill_color = s_habit->is_completed ? GColorKellyGreen : GColorChromeYellow;
     graphics_context_set_fill_color(ctx, fill_color);
     graphics_fill_rect(ctx, GRect(bar_x, bar_y, fill_w, bar_h), 2, GCornersAll);
   }
+#else
+  graphics_context_set_stroke_color(ctx, GColorWhite);
+  graphics_draw_rect(ctx, GRect(bar_x, bar_y, bar_w, bar_h));
+
+  if (s_habit->target_count > 0 && s_habit->current_value > 0) {
+    int fill_w = (s_habit->current_value * bar_w) / s_habit->target_count;
+    if (fill_w > bar_w) fill_w = bar_w;
+    graphics_context_set_fill_color(ctx, GColorWhite);
+    graphics_fill_rect(ctx, GRect(bar_x, bar_y, fill_w, bar_h), 0, GCornerNone);
+  }
+#endif
 }
 
 static uint16_t menu_get_num_rows_callback(MenuLayer *menu_layer, uint16_t section_index, void *data) {

@@ -2,7 +2,7 @@
 #include <pebble.h>
 
 #define MAX_HABITS 24
-#define HABIT_TITLE_MAX_LEN 48
+#define HABIT_TITLE_MAX_LEN 64
 #define HABIT_ID_MAX_LEN 36
 #define MAX_INCREMENTS 4
 #define PERIOD_KEY_LEN 16

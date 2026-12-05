@@ -11,6 +11,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import com.google.firebase.firestore.Source
 import com.sumitgouthaman.habittracker.data.repository.HabitRepository
 import com.sumitgouthaman.habittracker.presentation.MainActivity
 import com.sumitgouthaman.habittracker.util.getEffectiveLogs
@@ -30,7 +31,8 @@ class ReminderReceiver : BroadcastReceiver() {
 
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val habits = repository.getHabitsOnce()
+                // Fetch directly from server so offline watches do not alert on stale cache
+                val habits = repository.getHabitsOnce(Source.SERVER)
                 val today = LocalDate.now()
 
                 val incompleteCount = habits.count { habit ->
