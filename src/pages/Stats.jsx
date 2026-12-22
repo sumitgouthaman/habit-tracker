@@ -4,20 +4,22 @@ import { ChevronRight } from 'lucide-react';
 import HabitStatsChart from '../components/HabitStatsChart';
 import HabitDetailedStats from '../components/HabitDetailedStats';
 import { calculateStreak, calculateTotal, getEffectiveLogs, sortHabitsWithDerivedBelow } from '../utils/habitUtils';
+import { getHabitKey, formatEmailShort } from '../utils/sharingUtils';
 
 export default function Stats() {
-    const { habits } = useHabits();
+    const { habits, sharedHabits } = useHabits();
     const [selectedHabit, setSelectedHabit] = useState(null);
 
     const dailyHabits = sortHabitsWithDerivedBelow(habits.filter(h => h.type === 'daily'));
     const weeklyHabits = sortHabitsWithDerivedBelow(habits.filter(h => h.type === 'weekly'));
     const monthlyHabits = sortHabitsWithDerivedBelow(habits.filter(h => h.type === 'monthly'));
+    const allVisibleHabits = [...habits, ...sharedHabits];
 
     return (
         <div style={{ paddingBottom: '100px' }}>
             <h2 style={{ fontSize: '1.8rem', marginBottom: '2rem' }}>Statistics</h2>
 
-            {habits.length === 0 ? (
+            {allVisibleHabits.length === 0 ? (
                 <div style={{ color: 'var(--color-text-dim)', textAlign: 'center', marginTop: '4rem' }}>
                     No stats available yet.
                 </div>
@@ -28,7 +30,7 @@ export default function Stats() {
                             <h3 style={{ marginBottom: '1rem', opacity: 0.8 }}>Daily Goals</h3>
                             <div style={{ display: 'grid', gap: '1rem' }}>
                                 {dailyHabits.map(habit => (
-                                    <HabitStatsCard key={habit.id} habit={habit} onSelect={setSelectedHabit} />
+                                    <HabitStatsCard key={getHabitKey(habit)} habit={habit} onSelect={setSelectedHabit} />
                                 ))}
                             </div>
                         </section>
@@ -39,7 +41,7 @@ export default function Stats() {
                             <h3 style={{ marginBottom: '1rem', opacity: 0.8 }}>Weekly Goals</h3>
                             <div style={{ display: 'grid', gap: '1rem' }}>
                                 {weeklyHabits.map(habit => (
-                                    <HabitStatsCard key={habit.id} habit={habit} onSelect={setSelectedHabit} />
+                                    <HabitStatsCard key={getHabitKey(habit)} habit={habit} onSelect={setSelectedHabit} />
                                 ))}
                             </div>
                         </section>
@@ -50,7 +52,18 @@ export default function Stats() {
                             <h3 style={{ marginBottom: '1rem', opacity: 0.8 }}>Monthly Goals</h3>
                             <div style={{ display: 'grid', gap: '1rem' }}>
                                 {monthlyHabits.map(habit => (
-                                    <HabitStatsCard key={habit.id} habit={habit} onSelect={setSelectedHabit} />
+                                    <HabitStatsCard key={getHabitKey(habit)} habit={habit} onSelect={setSelectedHabit} />
+                                ))}
+                            </div>
+                        </section>
+                    )}
+
+                    {sharedHabits.length > 0 && (
+                        <section style={{ marginBottom: '2rem' }}>
+                            <h3 style={{ marginBottom: '1rem', opacity: 0.8 }}>Shared with Me</h3>
+                            <div style={{ display: 'grid', gap: '1rem' }}>
+                                {sharedHabits.map(habit => (
+                                    <HabitStatsCard key={getHabitKey(habit)} habit={habit} onSelect={setSelectedHabit} />
                                 ))}
                             </div>
                         </section>
@@ -60,7 +73,7 @@ export default function Stats() {
 
             {selectedHabit && (
                 <HabitDetailedStats
-                    habit={habits.find(h => h.id === selectedHabit.id) || selectedHabit}
+                    habit={allVisibleHabits.find(h => getHabitKey(h) === getHabitKey(selectedHabit)) || selectedHabit}
                     onClose={() => setSelectedHabit(null)}
                 />
             )}
@@ -94,6 +107,7 @@ function HabitStatsCard({ habit, onSelect }) {
                     <h3 style={{ fontSize: '1.1rem', margin: 0 }}>{habit.title}</h3>
                     <span style={{ fontSize: '0.85rem', color: 'var(--color-text-dim)', textTransform: 'capitalize' }}>
                         {habit.type}
+                        {habit.isSharedWithMe ? ` • From ${formatEmailShort(habit.ownerEmail)}` : ''}
                     </span>
                 </div>
                 <ChevronRight size={18} color="var(--color-text-dim)" />

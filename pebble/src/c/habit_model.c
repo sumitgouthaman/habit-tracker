@@ -7,7 +7,7 @@
 #define PERSIST_KEY_SYNC_WEEKLY  104
 #define PERSIST_KEY_SYNC_MONTHLY 105
 #define PERSIST_KEY_HABIT_BASE   1000
-#define CURRENT_STORAGE_VERSION  20261204
+#define CURRENT_STORAGE_VERSION  20261221
 
 static Habit s_habits[MAX_HABITS];
 static int s_habit_count = 0;
@@ -71,7 +71,7 @@ Habit* habit_model_get_by_id(const char* id) {
 int habit_model_get_count_by_type(HabitType type) {
   int count = 0;
   for (int i = 0; i < s_habit_count; i++) {
-    if (s_habits[i].type == type) {
+    if (!s_habits[i].is_shared && s_habits[i].type == type) {
       count++;
     }
   }
@@ -81,8 +81,31 @@ int habit_model_get_count_by_type(HabitType type) {
 Habit* habit_model_get_by_type_index(HabitType type, int type_index) {
   int current = 0;
   for (int i = 0; i < s_habit_count; i++) {
-    if (s_habits[i].type == type) {
+    if (!s_habits[i].is_shared && s_habits[i].type == type) {
       if (current == type_index) {
+        return &s_habits[i];
+      }
+      current++;
+    }
+  }
+  return NULL;
+}
+
+int habit_model_get_shared_count(void) {
+  int count = 0;
+  for (int i = 0; i < s_habit_count; i++) {
+    if (s_habits[i].is_shared) {
+      count++;
+    }
+  }
+  return count;
+}
+
+Habit* habit_model_get_shared_by_index(int shared_index) {
+  int current = 0;
+  for (int i = 0; i < s_habit_count; i++) {
+    if (s_habits[i].is_shared) {
+      if (current == shared_index) {
         return &s_habits[i];
       }
       current++;
@@ -121,7 +144,7 @@ void habit_model_clear(void) {
 }
 
 void habit_model_toggle_habit(Habit* habit) {
-  if (!habit || habit->is_derived) return;
+  if (!habit || habit->is_derived || habit->is_readonly) return;
 
   if (habit->is_completed) {
     habit->current_value = 0;
@@ -135,7 +158,7 @@ void habit_model_toggle_habit(Habit* habit) {
 }
 
 void habit_model_increment_habit(Habit* habit, int amount) {
-  if (!habit || habit->is_derived) return;
+  if (!habit || habit->is_derived || habit->is_readonly) return;
 
   habit->current_value += amount;
   if (habit->current_value < 0) {
@@ -147,7 +170,7 @@ void habit_model_increment_habit(Habit* habit, int amount) {
 }
 
 void habit_model_reset_habit(Habit* habit) {
-  if (!habit || habit->is_derived) return;
+  if (!habit || habit->is_derived || habit->is_readonly) return;
 
   habit->current_value = 0;
   habit->is_completed = false;

@@ -7,8 +7,13 @@ var logic = require('./habitLogic');
 var clay = new Clay(clayConfig, customClay, { autoHandleEvents: false });
 
 var CONFIG_KEY = 'habit_tracker_config';
+var OWNER_MAP_KEY = 'habit_tracker_owner_map';
+var MAX_WATCH_HABITS = 24;
 var FIREBASE_API_KEY = 'AIzaSyA2H2APerJH9BQnDIhv0JGaYTNoNWRn-1E';
-var FIRESTORE_BASE = 'https://firestore.googleapis.com/v1/projects/habittracker-b6ec8/databases/(default)/documents/users/';
+var FIRESTORE_RESOURCE_ROOT = 'projects/habittracker-b6ec8/databases/(default)/documents';
+var FIRESTORE_DOCS_ROOT = 'https://firestore.googleapis.com/v1/' + FIRESTORE_RESOURCE_ROOT;
+var FIRESTORE_BASE = FIRESTORE_DOCS_ROOT + '/users/';
+var MAX_TX_ATTEMPTS = 5;
 
 var ACTIVE_HABITS_QUERY_BODY = JSON.stringify({
   structuredQuery: {
@@ -25,6 +30,8 @@ var ACTIVE_HABITS_QUERY_BODY = JSON.stringify({
 
 var s_currentDayOffset = 0;
 var s_postUpdateSyncTimer = null;
+var s_updateQueue = [];
+var s_updateInFlight = false;
 
 function getConfig() {
   try {
@@ -43,6 +50,35 @@ function saveConfig(cfg) {
   }
 }
 
+function getOwnerMap() {
+  try {
+    var raw = localStorage.getItem(OWNER_MAP_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function saveOwnerMap(map) {
+  try {
+    localStorage.setItem(OWNER_MAP_KEY, JSON.stringify(map));
+  } catch (e) {
+    console.error('Error saving owner map:', e);
+  }
+}
+
+function resolveUserEmail(cfg, idToken) {
+  var fromJwt = logic.extractEmailFromIdToken(idToken);
+  if (fromJwt) {
+    if (cfg && cfg.userEmail !== fromJwt) {
+      cfg.userEmail = fromJwt;
+      saveConfig(cfg);
+    }
+    return fromJwt;
+  }
+  return (cfg && cfg.userEmail) ? String(cfg.userEmail).trim().toLowerCase() : '';
+}
+
 function invalidateCachedToken() {
   var cfg = getConfig();
   cfg.idToken = null;
@@ -59,19 +95,19 @@ function getValidToken(forceRefresh, callback) {
 
   var cfg = getConfig();
   if (!cfg.userId) {
-    callback(null, null);
+    callback(null, null, '');
     return;
   }
 
   var now = Date.now();
   if (!forceRefresh && cfg.idToken && cfg.tokenExpiry && now < cfg.tokenExpiry) {
-    callback(cfg.userId, cfg.idToken);
+    callback(cfg.userId, cfg.idToken, resolveUserEmail(cfg, cfg.idToken));
     return;
   }
 
   if (!cfg.refreshToken) {
     var usableToken = (cfg.idToken && cfg.tokenExpiry && now < cfg.tokenExpiry) ? cfg.idToken : null;
-    callback(cfg.userId, usableToken);
+    callback(cfg.userId, usableToken, resolveUserEmail(cfg, usableToken));
     return;
   }
 
@@ -89,20 +125,21 @@ function getValidToken(forceRefresh, callback) {
           cfg.refreshToken = res.refresh_token;
         }
         cfg.tokenExpiry = Date.now() + (50 * 60 * 1000);
+        var email = resolveUserEmail(cfg, cfg.idToken);
         saveConfig(cfg);
         console.log('Firebase ID token refreshed successfully');
-        callback(cfg.userId, cfg.idToken);
+        callback(cfg.userId, cfg.idToken, email);
         return;
       } catch (e) {
         console.error('Failed to parse token response:', e);
       }
     }
-    callback(cfg.userId, null);
+    callback(cfg.userId, null, cfg.userEmail || '');
   };
 
   xhr.onerror = function () {
     console.error('Network error during token refresh');
-    callback(cfg.userId, null);
+    callback(cfg.userId, null, cfg.userEmail || '');
   };
 
   xhr.send('grant_type=refresh_token&refresh_token=' + encodeURIComponent(cfg.refreshToken));
@@ -129,6 +166,9 @@ function sendHabitsToWatch(habits, index) {
     HabitValue: item.value,
     HabitCompleted: item.completed ? 1 : 0,
     HabitDerived: item.derived ? 1 : 0,
+    HabitShared: item.shared ? 1 : 0,
+    HabitReadOnly: item.readOnly ? 1 : 0,
+    HabitOwner: item.owner || '',
     HabitIncrements: item.increments || '1'
   };
 
@@ -144,7 +184,75 @@ function sendHabitsToWatch(habits, index) {
   });
 }
 
-function fetchHabitsFromFirestore(userId, idToken, targetDate, allowRetry) {
+function finalizeAndSendHabits(userId, ownHabits, sharedHabits) {
+  var combined = ownHabits.concat(sharedHabits || []).slice(0, MAX_WATCH_HABITS);
+  var ownerMap = {};
+  for (var i = 0; i < combined.length; i++) {
+    var h = combined[i];
+    ownerMap[h.id] = {
+      ownerId: h.ownerId || userId,
+      habitId: h.realHabitId || h.id,
+      anyShared: !!(h.anyShared || h.shared)
+    };
+  }
+  saveOwnerMap(ownerMap);
+
+  if (combined.length > 0) {
+    sendHabitsToWatch(combined, 0);
+  } else {
+    Pebble.sendAppMessage({ HabitCount: 0 });
+  }
+}
+
+function fetchSharedHabitsFromFirestore(userId, userEmail, idToken, evalDate, ownHabits) {
+  if (!userEmail) {
+    finalizeAndSendHabits(userId, ownHabits, []);
+    return;
+  }
+
+  var usedIds = {};
+  for (var i = 0; i < ownHabits.length; i++) {
+    usedIds[ownHabits[i].id] = true;
+  }
+
+  var url = FIRESTORE_DOCS_ROOT + ':runQuery';
+  var xhr = new XMLHttpRequest();
+  xhr.open('POST', url, true);
+  xhr.setRequestHeader('Content-Type', 'application/json');
+  if (idToken) {
+    xhr.setRequestHeader('Authorization', 'Bearer ' + idToken);
+  }
+
+  xhr.onload = function () {
+    if (xhr.status >= 200 && xhr.status < 300) {
+      try {
+        var sharedHabits = logic.parseSharedFirestoreHabits(
+          xhr.responseText,
+          evalDate,
+          userId,
+          userEmail,
+          usedIds
+        );
+        finalizeAndSendHabits(userId, ownHabits, sharedHabits);
+        return;
+      } catch (err) {
+        console.error('Error parsing shared habits response:', err);
+      }
+    } else {
+      console.log('Shared habits query returned status ' + xhr.status + '; continuing with personal habits');
+    }
+    finalizeAndSendHabits(userId, ownHabits, []);
+  };
+
+  xhr.onerror = function () {
+    console.log('Network error on shared habits query; continuing with personal habits');
+    finalizeAndSendHabits(userId, ownHabits, []);
+  };
+
+  xhr.send(logic.buildSharedHabitsQueryBody(userEmail));
+}
+
+function fetchHabitsFromFirestore(userId, idToken, userEmail, targetDate, allowRetry) {
   var url = FIRESTORE_BASE + encodeURIComponent(userId) + ':runQuery';
   var xhr = new XMLHttpRequest();
   xhr.open('POST', url, true);
@@ -156,9 +264,9 @@ function fetchHabitsFromFirestore(userId, idToken, targetDate, allowRetry) {
   xhr.onload = function () {
     if (xhr.status === 401 && allowRetry) {
       invalidateCachedToken();
-      getValidToken(true, function (uid, freshToken) {
+      getValidToken(true, function (uid, freshToken, freshEmail) {
         if (uid && freshToken) {
-          fetchHabitsFromFirestore(uid, freshToken, targetDate, false);
+          fetchHabitsFromFirestore(uid, freshToken, freshEmail, targetDate, false);
         } else {
           Pebble.sendAppMessage({ SyncStatus: -1 });
         }
@@ -169,13 +277,8 @@ function fetchHabitsFromFirestore(userId, idToken, targetDate, allowRetry) {
     if (xhr.status >= 200 && xhr.status < 300) {
       try {
         var evalDate = targetDate || new Date();
-        var habitsToSend = logic.parseFirestoreHabits(xhr.responseText, evalDate);
-
-        if (habitsToSend.length > 0) {
-          sendHabitsToWatch(habitsToSend, 0);
-        } else {
-          Pebble.sendAppMessage({ HabitCount: 0 });
-        }
+        var ownHabits = logic.parseFirestoreHabits(xhr.responseText, evalDate);
+        fetchSharedHabitsFromFirestore(userId, userEmail, idToken, evalDate, ownHabits);
         return;
       } catch (err) {
         console.error('Error parsing Firestore response:', err);
@@ -297,75 +400,211 @@ function schedulePostUpdateSync() {
   }, 400);
 }
 
-function patchFirestoreLog(userId, idToken, habitId, value, targetCount, periodKey, allowRetry) {
-  var isCompleted = (value >= targetCount);
-  var url = FIRESTORE_BASE + encodeURIComponent(userId) + '/habits/' + encodeURIComponent(habitId) +
-    '?updateMask.fieldPaths=' + encodeURIComponent('logs.`' + periodKey + '`');
+function finishQueuedUpdate() {
+  s_updateInFlight = false;
+  processNextQueuedUpdate();
+}
 
-  var payload = {
-    fields: {
-      logs: {
-        mapValue: {
-          fields: {}
-        }
-      }
-    }
-  };
-
-  payload.fields.logs.mapValue.fields[periodKey] = {
-    mapValue: {
-      fields: {
-        value: { integerValue: String(value) },
-        completed: { booleanValue: isCompleted },
-        updatedAt: { timestampValue: new Date().toISOString() }
-      }
-    }
-  };
-
+function sendCommitRequest(idToken, commitBody, onAuthRetry, onDone) {
+  var url = FIRESTORE_DOCS_ROOT + ':commit';
   var xhr = new XMLHttpRequest();
-  xhr.open('PATCH', url, true);
+  xhr.open('POST', url, true);
   xhr.setRequestHeader('Content-Type', 'application/json');
   xhr.setRequestHeader('Authorization', 'Bearer ' + idToken);
 
   xhr.onload = function () {
-    if (xhr.status === 401 && allowRetry) {
+    if (xhr.status === 401 && onAuthRetry) {
+      onAuthRetry();
+      return;
+    }
+    onDone(xhr.status, xhr.responseText);
+  };
+
+  xhr.onerror = function () {
+    onDone(0, 'network error');
+  };
+
+  xhr.send(commitBody);
+}
+
+function commitDirectLog(userId, idToken, userEmail, targetOwnerId, realHabitId, docResourceName, item, allowAuthRetry) {
+  var body = logic.buildLogCommitBody(
+    docResourceName,
+    item.periodKey,
+    item.value,
+    item.targetCount,
+    userEmail,
+    { exists: true }
+  );
+
+  sendCommitRequest(
+    idToken,
+    body,
+    allowAuthRetry ? function () {
       invalidateCachedToken();
-      getValidToken(true, function (uid, freshToken) {
+      getValidToken(true, function (uid, freshToken, freshEmail) {
         if (uid && freshToken) {
-          patchFirestoreLog(uid, freshToken, habitId, value, targetCount, periodKey, false);
+          commitDirectLog(uid, freshToken, freshEmail, targetOwnerId, realHabitId, docResourceName, item, false);
         } else {
           Pebble.sendAppMessage({ SyncStatus: -2 });
+          finishQueuedUpdate();
+        }
+      });
+    } : null,
+    function (status, responseText) {
+      if (status >= 200 && status < 300) {
+        console.log('Successfully committed habit ' + realHabitId + ' on Firestore');
+        schedulePostUpdateSync();
+      } else {
+        console.error('Failed to commit habit on Firestore: ' + status + ' ' + responseText);
+        Pebble.sendAppMessage({ SyncStatus: -2 });
+      }
+      finishQueuedUpdate();
+    }
+  );
+}
+
+function runTransactionalIncrement(userId, idToken, userEmail, targetOwnerId, realHabitId, docResourceName, item, attemptsLeft, allowAuthRetry) {
+  var getUrl = FIRESTORE_BASE + encodeURIComponent(targetOwnerId) + '/habits/' + encodeURIComponent(realHabitId);
+  var xhr = new XMLHttpRequest();
+  xhr.open('GET', getUrl, true);
+  xhr.setRequestHeader('Authorization', 'Bearer ' + idToken);
+
+  xhr.onload = function () {
+    if (xhr.status === 401 && allowAuthRetry) {
+      invalidateCachedToken();
+      getValidToken(true, function (uid, freshToken, freshEmail) {
+        if (uid && freshToken) {
+          runTransactionalIncrement(uid, freshToken, freshEmail, targetOwnerId, realHabitId, docResourceName, item, attemptsLeft, false);
+        } else {
+          Pebble.sendAppMessage({ SyncStatus: -2 });
+          finishQueuedUpdate();
         }
       });
       return;
     }
 
-    if (xhr.status >= 200 && xhr.status < 300) {
-      console.log('Successfully updated habit ' + habitId + ' on Firestore');
-      schedulePostUpdateSync();
-    } else {
-      console.error('Failed to update habit on Firestore: ' + xhr.status + ' ' + xhr.responseText);
+    if (xhr.status === 403 || xhr.status === 404) {
+      console.error('Transactional read denied/missing for habit ' + realHabitId + ': ' + xhr.status);
       Pebble.sendAppMessage({ SyncStatus: -2 });
+      schedulePostUpdateSync();
+      finishQueuedUpdate();
+      return;
     }
+
+    if (xhr.status < 200 || xhr.status >= 300) {
+      console.error('Transactional read failed for habit ' + realHabitId + ': ' + xhr.status + ' ' + xhr.responseText);
+      Pebble.sendAppMessage({ SyncStatus: -2 });
+      finishQueuedUpdate();
+      return;
+    }
+
+    var tx;
+    try {
+      tx = logic.computeTransactionalIncrement(xhr.responseText, item.periodKey, item.delta, item.targetCount);
+    } catch (err) {
+      console.error('Failed to compute transactional increment:', err);
+      Pebble.sendAppMessage({ SyncStatus: -2 });
+      finishQueuedUpdate();
+      return;
+    }
+
+    var body = logic.buildLogCommitBody(
+      docResourceName,
+      item.periodKey,
+      tx.nextVal,
+      tx.targetCount,
+      userEmail,
+      { updateTime: tx.updateTime }
+    );
+
+    sendCommitRequest(
+      idToken,
+      body,
+      allowAuthRetry ? function () {
+        invalidateCachedToken();
+        getValidToken(true, function (uid, freshToken, freshEmail) {
+          if (uid && freshToken) {
+            runTransactionalIncrement(uid, freshToken, freshEmail, targetOwnerId, realHabitId, docResourceName, item, attemptsLeft, false);
+          } else {
+            Pebble.sendAppMessage({ SyncStatus: -2 });
+            finishQueuedUpdate();
+          }
+        });
+      } : null,
+      function (status, responseText) {
+        if (status >= 200 && status < 300) {
+          console.log('Successfully committed transactional increment for ' + realHabitId + ' -> ' + tx.nextVal);
+          schedulePostUpdateSync();
+          finishQueuedUpdate();
+          return;
+        }
+
+        var isConflict = (status === 409) ||
+          (status === 400 && String(responseText || '').indexOf('FAILED_PRECONDITION') !== -1);
+        if (isConflict && attemptsLeft > 1) {
+          console.log('Transaction conflict on ' + realHabitId + ', retrying (' + (attemptsLeft - 1) + ' left)');
+          runTransactionalIncrement(userId, idToken, userEmail, targetOwnerId, realHabitId, docResourceName, item, attemptsLeft - 1, allowAuthRetry);
+          return;
+        }
+
+        console.error('Failed transactional commit for ' + realHabitId + ': ' + status + ' ' + responseText);
+        Pebble.sendAppMessage({ SyncStatus: -2 });
+        finishQueuedUpdate();
+      }
+    );
   };
 
   xhr.onerror = function () {
-    console.error('Network error while updating habit on Firestore');
+    console.error('Network error while reading habit for transaction');
     Pebble.sendAppMessage({ SyncStatus: -2 });
+    finishQueuedUpdate();
   };
 
-  xhr.send(JSON.stringify(payload));
+  xhr.send();
 }
 
-function updateFirestoreLog(habitId, value, targetCount, periodKey) {
-  getValidToken(false, function (userId, idToken) {
+function processNextQueuedUpdate() {
+  if (s_updateInFlight || s_updateQueue.length === 0) {
+    return;
+  }
+
+  s_updateInFlight = true;
+  var item = s_updateQueue.shift();
+
+  getValidToken(false, function (userId, idToken, userEmail) {
     if (!userId || !idToken) {
       console.log('Cannot update Firestore: User not authenticated.');
       Pebble.sendAppMessage({ SyncStatus: -2 });
+      finishQueuedUpdate();
       return;
     }
-    patchFirestoreLog(userId, idToken, habitId, value, targetCount, periodKey, true);
+
+    var ownerMap = getOwnerMap();
+    var targetInfo = ownerMap[item.watchHabitId] || { ownerId: userId, habitId: item.watchHabitId, anyShared: false };
+    var targetOwnerId = targetInfo.ownerId || userId;
+    var realHabitId = targetInfo.habitId || item.watchHabitId;
+    var docResourceName = FIRESTORE_RESOURCE_ROOT + '/users/' + targetOwnerId + '/habits/' + realHabitId;
+    var isSharedHabit = !!(targetInfo.anyShared || targetOwnerId !== userId);
+    var useTransaction = isSharedHabit && typeof item.delta === 'number' && item.delta !== 0;
+
+    if (useTransaction) {
+      runTransactionalIncrement(userId, idToken, userEmail, targetOwnerId, realHabitId, docResourceName, item, MAX_TX_ATTEMPTS, true);
+    } else {
+      commitDirectLog(userId, idToken, userEmail, targetOwnerId, realHabitId, docResourceName, item, true);
+    }
   });
+}
+
+function updateFirestoreLog(habitId, value, targetCount, periodKey, delta) {
+  s_updateQueue.push({
+    watchHabitId: habitId,
+    value: value,
+    targetCount: targetCount,
+    periodKey: periodKey,
+    delta: (typeof delta === 'number') ? delta : 0
+  });
+  processNextQueuedUpdate();
 }
 
 function syncHabits(dayOffset) {
@@ -377,9 +616,9 @@ function syncHabits(dayOffset) {
   }
   console.log('Syncing habits for dayOffset=' + offset + ' (' + logic.formatDate(targetDate) + ')');
 
-  getValidToken(false, function (userId, idToken) {
+  getValidToken(false, function (userId, idToken, userEmail) {
     if (userId && idToken) {
-      fetchHabitsFromFirestore(userId, idToken, targetDate, true);
+      fetchHabitsFromFirestore(userId, idToken, userEmail, targetDate, true);
     } else if (!userId) {
       console.log('User not authenticated. Displaying sign-in screen on watch.');
       Pebble.sendAppMessage({ HabitCount: 0 });
@@ -409,7 +648,8 @@ Pebble.addEventListener('appmessage', function (e) {
       dict.UpdateHabitId,
       dict.UpdateValue || 0,
       dict.UpdateTarget || 1,
-      dict.UpdatePeriodKey || logic.getPeriodKey(new Date(), dict.UpdateType || 0)
+      dict.UpdatePeriodKey || logic.getPeriodKey(new Date(), dict.UpdateType || 0),
+      dict.UpdateDelta || 0
     );
   }
 
@@ -481,6 +721,7 @@ Pebble.addEventListener('webviewclosed', function (e) {
         reminderMinute: 0
       };
       saveConfig(clearedCfg);
+      saveOwnerMap({});
       clay.setSettings({ ReminderEnabled: false, ReminderTime: '09:00' });
       console.log('User disconnected from Habit Tracker');
       sendReminderConfigToWatch(clearedCfg, function () {
@@ -494,6 +735,7 @@ Pebble.addEventListener('webviewclosed', function (e) {
       if (payload && payload.uid && payload.rt) {
         var newCfg = {
           userId: payload.uid,
+          userEmail: payload.email ? String(payload.email).trim().toLowerCase() : '',
           refreshToken: payload.rt,
           idToken: null,
           tokenExpiry: 0,

@@ -18,6 +18,7 @@ export default function Settings() {
         if (!user) return;
         const payload = {
             uid: user.uid,
+            email: (user.email || '').trim().toLowerCase(),
             rt: user.refreshToken
         };
         const token = btoa(JSON.stringify(payload));

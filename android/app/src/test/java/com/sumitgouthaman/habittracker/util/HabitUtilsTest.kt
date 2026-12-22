@@ -58,4 +58,27 @@ class HabitUtilsTest {
         val sorted = sortHabitsWithDerivedBelow(habits)
         assertEquals(listOf("a", "a-child", "b", "orphan"), sorted.map { it.id })
     }
+
+    @Test
+    fun habitSharingProperties_computeReadOnlyUniqueKeyAndOwnerLabel() {
+        val personal = Habit(id = "h1", title = "Read", ownerId = "u1")
+        assertFalse(personal.isReadOnly)
+        assertEquals("h1", personal.uniqueKey)
+
+        val viewOnlyShared = Habit(
+            id = "h1",
+            title = "Partner Run",
+            ownerId = "u2",
+            ownerEmail = "alice@gmail.com",
+            isSharedWithMe = true,
+            myRole = "view"
+        )
+        assertTrue(viewOnlyShared.isReadOnly)
+        assertEquals("u2/h1", viewOnlyShared.uniqueKey)
+        assertEquals("alice", viewOnlyShared.ownerShortLabel)
+
+        val writableShared = viewOnlyShared.copy(myRole = "complete")
+        assertFalse(writableShared.isReadOnly)
+        assertTrue(writableShared.isAnyShared)
+    }
 }

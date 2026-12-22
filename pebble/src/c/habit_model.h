@@ -1,9 +1,14 @@
 #pragma once
 #include <pebble.h>
 
+#if defined(PBL_PLATFORM_APLITE)
+#define MAX_HABITS 18
+#else
 #define MAX_HABITS 24
+#endif
 #define HABIT_TITLE_MAX_LEN 64
 #define HABIT_ID_MAX_LEN 36
+#define OWNER_LABEL_MAX_LEN 12
 #define MAX_INCREMENTS 4
 #define PERIOD_KEY_LEN 16
 #define DATE_STR_LEN 24
@@ -18,11 +23,14 @@ typedef enum {
 typedef struct {
   char id[HABIT_ID_MAX_LEN];
   char title[HABIT_TITLE_MAX_LEN];
+  char owner_label[OWNER_LABEL_MAX_LEN];
   HabitType type;
   int target_count;
   int current_value;
   bool is_completed;
   bool is_derived;
+  bool is_shared;
+  bool is_readonly;
   int increments[MAX_INCREMENTS];
   int increment_count;
 } Habit;
@@ -39,6 +47,9 @@ Habit* habit_model_get_by_id(const char* id);
 
 int habit_model_get_count_by_type(HabitType type);
 Habit* habit_model_get_by_type_index(HabitType type, int type_index);
+
+int habit_model_get_shared_count(void);
+Habit* habit_model_get_shared_by_index(int shared_index);
 
 void habit_model_add_or_update(const Habit* habit);
 void habit_model_add_or_update_silent(const Habit* habit);

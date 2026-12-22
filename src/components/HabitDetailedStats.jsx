@@ -200,6 +200,7 @@ export default function HabitDetailedStats({ habit, onClose }) {
                             textTransform: 'uppercase', letterSpacing: '0.05em', fontWeight: 600,
                         }}>
                             {habit.type} · Target: {habit.targetCount}
+                            {habit.isSharedWithMe && habit.ownerEmail ? ` · Shared by ${habit.ownerEmail}` : ''}
                         </span>
                     </div>
                     <button className="btn-secondary" onClick={onClose} style={{ padding: '0.5rem' }}>

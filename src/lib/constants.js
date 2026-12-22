@@ -1,5 +1,6 @@
 // Limits
 export const MAX_HABITS = 10;
+export const MAX_SHARED_RECIPIENTS = 20;
 export const MAX_STREAK_LOOKBACK_DAYS = 365 * 10;
 export const FIRESTORE_BATCH_SIZE = 500;
 

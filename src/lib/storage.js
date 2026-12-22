@@ -7,18 +7,24 @@ import { convertHabitDates } from "../utils/syncUtils.js";
  * based on whether there's a logged-in user.
  * 
  * @param {string|null} userId - Firebase user ID, or null for guest/local mode
+ * @param {string|null} userEmail - Firebase user email, or null for guest/local mode
  * @returns {Object} Storage interface with all database operations
  */
-export function createStorageInterface(userId) {
+export function createStorageInterface(userId, userEmail = null) {
     if (userId) {
         // Logged-in user: use Firebase
         return {
             createHabit: (data) => firebaseDb.createHabit(userId, data),
             getUserHabits: () => firebaseDb.getUserHabits(userId),
             subscribeToHabits: (callback) => firebaseDb.subscribeToHabits(userId, callback),
+            subscribeToSharedHabits: (callback, onError) => firebaseDb.subscribeToSharedHabits(userId, userEmail, callback, onError),
             updateHabit: (id, updates) => firebaseDb.updateHabit(userId, id, updates),
             deleteHabit: (id) => firebaseDb.deleteHabit(userId, id),
-            updateLog: (id, date, val, target, type) => firebaseDb.updateLog(userId, id, date, val, target, type),
+            updateShareRecipient: (id, email, role) => firebaseDb.updateShareRecipient(userId, userEmail, id, email, role),
+            acceptSharedHabit: (ownerId, habitId) => firebaseDb.acceptSharedHabit(ownerId, habitId, userEmail),
+            leaveSharedHabit: (ownerId, habitId) => firebaseDb.leaveSharedHabit(ownerId, habitId, userEmail),
+            updateLog: (id, date, val, target, type, options) => firebaseDb.updateLog(userId, userEmail, id, date, val, target, type, options),
+            incrementLog: (id, date, delta, target, type, options) => firebaseDb.incrementLog(userId, userEmail, id, date, delta, target, type, options),
             exportUserData: () => firebaseDb.exportUserData(userId),
             importUserData: (data) => firebaseDb.importUserData(userId, data),
             deleteUserData: () => firebaseDb.deleteUserData(userId),
@@ -26,13 +32,24 @@ export function createStorageInterface(userId) {
         };
     } else {
         // Guest mode: use local storage
+        const requireSignIn = async () => {
+            throw new Error("Please sign in with Google to share habits.");
+        };
         return {
             createHabit: (data) => localDb.createHabit(data),
             getUserHabits: () => localDb.getUserHabits(),
             subscribeToHabits: (callback) => localDb.subscribeToHabits(callback),
+            subscribeToSharedHabits: (callback) => {
+                setTimeout(() => callback([]), 0);
+                return () => {};
+            },
             updateHabit: (id, updates) => localDb.updateHabit(id, updates),
             deleteHabit: (id) => localDb.deleteHabit(id),
+            updateShareRecipient: requireSignIn,
+            acceptSharedHabit: requireSignIn,
+            leaveSharedHabit: requireSignIn,
             updateLog: (id, date, val, target, type) => localDb.updateLog(id, date, val, target, type),
+            incrementLog: (id, date, delta, target, type) => localDb.incrementLog(id, date, delta, target, type),
             exportUserData: () => localDb.exportUserData(),
             importUserData: (data) => localDb.importUserData(data),
             deleteUserData: () => localDb.deleteUserData(),

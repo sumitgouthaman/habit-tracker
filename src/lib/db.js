@@ -1,5 +1,6 @@
 import {
     collection,
+    collectionGroup,
     doc,
     setDoc,
     getDocs,
@@ -8,12 +9,28 @@ import {
     updateDoc,
     onSnapshot,
     serverTimestamp,
-    writeBatch
+    writeBatch,
+    runTransaction,
+    FieldPath,
+    arrayUnion,
+    arrayRemove,
+    deleteField
 } from "firebase/firestore";
 import { db } from "./firebase";
-import { FIRESTORE_BATCH_SIZE } from "./constants.js";
+import { FIRESTORE_BATCH_SIZE, MAX_SHARED_RECIPIENTS } from "./constants.js";
 import { getPeriodKey } from "../utils/habitUtils.js";
-import { sanitizeHabitForFirestore } from "../utils/syncUtils.js";
+import {
+    sanitizeHabitForFirestore,
+    stripSharingForExport,
+    preserveExistingSharingOnImport
+} from "../utils/syncUtils.js";
+import {
+    normalizeEmail,
+    isValidEmail,
+    buildSharingFields,
+    decorateOwnHabit,
+    decorateSharedHabit
+} from "../utils/sharingUtils.js";
 
 const USERS_COLLECTION = "users";
 const HABITS_COLLECTION = "habits";
@@ -43,7 +60,7 @@ export async function getUserHabits(userId) {
     );
 
     const querySnapshot = await getDocs(q);
-    return querySnapshot.docs.map(d => d.data());
+    return querySnapshot.docs.map(d => decorateOwnHabit({ ...d.data(), id: d.id }, userId));
 }
 
 async function getAllUserHabits(userId) {
@@ -60,9 +77,44 @@ export function subscribeToHabits(userId, callback) {
     );
 
     return onSnapshot(q, (snapshot) => {
-        const habits = snapshot.docs.map(d => d.data());
+        const habits = snapshot.docs.map(d => decorateOwnHabit({ ...d.data(), id: d.id }, userId));
         callback(habits);
     });
+}
+
+export function subscribeToSharedHabits(userId, userEmail, callback, onError) {
+    const email = normalizeEmail(userEmail);
+    if (!email) {
+        callback([]);
+        return () => {};
+    }
+
+    const q = query(
+        collectionGroup(db, HABITS_COLLECTION),
+        where("sharedEmails", "array-contains", email),
+        where("archived", "==", false)
+    );
+
+    return onSnapshot(
+        q,
+        (snapshot) => {
+            const shared = snapshot.docs
+                .map((d) => {
+                    const ownerId = d.ref.parent.parent?.id || "";
+                    return decorateSharedHabit({ ...d.data(), id: d.id }, ownerId, email);
+                })
+                .filter((h) => h.ownerId && h.ownerId !== userId && !h.derivedFrom);
+            callback(shared);
+        },
+        (err) => {
+            console.warn("Error subscribing to shared habits:", err);
+            if (onError) {
+                onError(err);
+            } else {
+                callback([]);
+            }
+        }
+    );
 }
 
 export async function updateHabit(userId, habitId, updates) {
@@ -87,19 +139,124 @@ export async function deleteHabit(userId, habitId) {
     await batch.commit();
 }
 
+// --- Sharing Operations ---
+
+/**
+ * Adds, re-roles, or removes (role === null) a single recipient. Runs as a transaction on
+ * the latest ACL so concurrent recipient accept/leave writes are never reverted by a stale
+ * client snapshot of `sharedWith`.
+ */
+export async function updateShareRecipient(userId, ownerEmail, habitId, recipientEmail, role) {
+    const email = normalizeEmail(recipientEmail);
+    if (!isValidEmail(email)) {
+        throw new Error("Please enter a valid Google email address.");
+    }
+    const habitRef = doc(db, USERS_COLLECTION, userId, HABITS_COLLECTION, habitId);
+
+    await runTransaction(db, async (transaction) => {
+        const snap = await transaction.get(habitRef);
+        if (!snap.exists()) {
+            throw new Error("Habit not found.");
+        }
+        const data = snap.data();
+        if (data.derivedFrom) {
+            throw new Error("Derived habits cannot be shared.");
+        }
+
+        const current = { ...(data.sharedWith && typeof data.sharedWith === 'object' ? data.sharedWith : {}) };
+        const currentAccepted = Array.isArray(data.acceptedEmails) ? data.acceptedEmails : [];
+        if (role === null) {
+            delete current[email];
+        } else {
+            const cleanRole = role === 'complete' ? 'complete' : 'view';
+            if (!current[email] && Object.keys(current).length >= MAX_SHARED_RECIPIENTS) {
+                throw new Error(`You can share a habit with up to ${MAX_SHARED_RECIPIENTS} people.`);
+            }
+            current[email] = { role: cleanRole };
+        }
+
+        transaction.update(habitRef, buildSharingFields(ownerEmail, current, currentAccepted));
+    });
+}
+
+export async function acceptSharedHabit(ownerId, habitId, userEmail) {
+    const email = normalizeEmail(userEmail);
+    if (!ownerId || !habitId || !email) {
+        throw new Error("Missing required fields to accept shared habit.");
+    }
+    const habitRef = doc(db, USERS_COLLECTION, ownerId, HABITS_COLLECTION, habitId);
+    await updateDoc(habitRef, { acceptedEmails: arrayUnion(email) });
+}
+
+export async function leaveSharedHabit(ownerId, habitId, userEmail) {
+    const email = normalizeEmail(userEmail);
+    if (!ownerId || !habitId || !email) {
+        throw new Error("Missing required fields to leave shared habit.");
+    }
+    const habitRef = doc(db, USERS_COLLECTION, ownerId, HABITS_COLLECTION, habitId);
+    await updateDoc(
+        habitRef,
+        "sharedEmails",
+        arrayRemove(email),
+        "acceptedEmails",
+        arrayRemove(email),
+        new FieldPath("sharedWith", email),
+        deleteField()
+    );
+}
+
 // --- Log Operations ---
 
-export async function updateLog(userId, habitId, date, value, targetCount, type = 'daily') {
+export async function updateLog(userId, userEmail, habitId, date, value, targetCount, type = 'daily', options = {}) {
+    const targetOwnerId = options.ownerId || userId;
     const periodKey = date instanceof Date ? getPeriodKey(date, type) : date;
-    const habitRef = doc(db, USERS_COLLECTION, userId, HABITS_COLLECTION, habitId);
+    const habitRef = doc(db, USERS_COLLECTION, targetOwnerId, HABITS_COLLECTION, habitId);
     const isCompleted = value >= targetCount;
+    const normalizedEmail = normalizeEmail(userEmail);
+
+    const logEntry = {
+        value: value,
+        completed: isCompleted,
+        updatedAt: serverTimestamp()
+    };
+    if (normalizedEmail) {
+        logEntry.updatedBy = normalizedEmail;
+    }
 
     await updateDoc(habitRef, {
-        [`logs.${periodKey}`]: {
-            value: value,
-            completed: isCompleted,
-            updatedAt: serverTimestamp()
+        [`logs.${periodKey}`]: logEntry,
+        lastLogKey: periodKey
+    });
+}
+
+export async function incrementLog(userId, userEmail, habitId, date, delta, targetCount, type = 'daily', options = {}) {
+    const targetOwnerId = options.ownerId || userId;
+    const periodKey = date instanceof Date ? getPeriodKey(date, type) : date;
+    const habitRef = doc(db, USERS_COLLECTION, targetOwnerId, HABITS_COLLECTION, habitId);
+    const normalizedEmail = normalizeEmail(userEmail);
+
+    return runTransaction(db, async (transaction) => {
+        const snap = await transaction.get(habitRef);
+        if (!snap.exists()) {
+            throw new Error("Habit not found.");
         }
+        const data = snap.data();
+        const currentVal = data.logs?.[periodKey]?.value || 0;
+        const nextVal = Math.max(0, currentVal + delta);
+        const effectiveTarget = data.targetCount || targetCount || 1;
+        const logEntry = {
+            value: nextVal,
+            completed: nextVal >= effectiveTarget,
+            updatedAt: serverTimestamp()
+        };
+        if (normalizedEmail) {
+            logEntry.updatedBy = normalizedEmail;
+        }
+        transaction.update(habitRef, {
+            [`logs.${periodKey}`]: logEntry,
+            lastLogKey: periodKey
+        });
+        return nextVal;
     });
 }
 
@@ -130,7 +287,7 @@ export async function exportUserData(userId) {
     return {
         version: 1,
         exportedAt: new Date().toISOString(),
-        habits: habits
+        habits: habits.map(stripSharingForExport)
     };
 }
 
@@ -139,13 +296,17 @@ export async function importUserData(userId, data) {
         throw new Error("Invalid import file format. Missing 'habits' array.");
     }
 
+    const existingHabits = await getAllUserHabits(userId);
+    const existingById = new Map(existingHabits.map(h => [h.id, h]));
+
     let batch = writeBatch(db);
     let count = 0;
 
     for (const rawHabit of data.habits) {
-        const habit = sanitizeHabitForFirestore(rawHabit);
-        if (!habit.id) continue;
+        const sanitized = sanitizeHabitForFirestore(rawHabit);
+        if (!sanitized.id) continue;
 
+        const habit = preserveExistingSharingOnImport(sanitized, existingById.get(sanitized.id));
         const habitRef = doc(db, USERS_COLLECTION, userId, HABITS_COLLECTION, habit.id);
         batch.set(habitRef, habit);
         count++;

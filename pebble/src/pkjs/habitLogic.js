@@ -207,6 +207,13 @@ function parseFirestoreHabits(responseText, evalDate) {
       }
     }
 
+    var isSharedOut = !!(
+      fields.sharedEmails &&
+      fields.sharedEmails.arrayValue &&
+      fields.sharedEmails.arrayValue.values &&
+      fields.sharedEmails.arrayValue.values.length > 0
+    );
+
     var habitObj = {
       id: habitId,
       title: title,
@@ -215,6 +222,7 @@ function parseFirestoreHabits(responseText, evalDate) {
       targetCount: targetCount,
       derivedFrom: derivedFromId,
       increments: increments,
+      anyShared: isSharedOut,
       parsedLogs: parsedLogs
     };
 
@@ -259,12 +267,18 @@ function parseFirestoreHabits(responseText, evalDate) {
 
     habitsToSend.push({
       id: h.id,
+      realHabitId: h.id,
+      ownerId: h.ownerId || '',
       title: h.title,
       type: h.typeNum,
       target: h.targetCount,
       value: curVal,
       completed: isComp ? 1 : 0,
       derived: h.derivedFrom ? 1 : 0,
+      shared: 0,
+      anyShared: h.anyShared ? 1 : 0,
+      readOnly: h.derivedFrom ? 1 : 0,
+      owner: '',
       increments: h.increments
     });
   }
@@ -272,9 +286,250 @@ function parseFirestoreHabits(responseText, evalDate) {
   return habitsToSend;
 }
 
+function extractOwnerAndHabitId(docName) {
+  if (!docName || typeof docName !== 'string') {
+    return { ownerId: '', habitId: '' };
+  }
+  var parts = docName.split('/');
+  var ownerId = '';
+  var habitId = parts[parts.length - 1] || '';
+  for (var i = 0; i < parts.length - 1; i++) {
+    if (parts[i] === 'users') {
+      ownerId = parts[i + 1] || '';
+      break;
+    }
+  }
+  return { ownerId: ownerId, habitId: habitId };
+}
+
+function shortOwnerFromEmail(email) {
+  if (!email || typeof email !== 'string') return 'shared';
+  var trimmed = email.trim().toLowerCase();
+  var atIdx = trimmed.indexOf('@');
+  var local = atIdx > 0 ? trimmed.substring(0, atIdx) : trimmed;
+  return local ? local.substring(0, 11) : 'shared';
+}
+
+function buildSharedHabitsQueryBody(email) {
+  var normalized = String(email || '').trim().toLowerCase();
+  return JSON.stringify({
+    structuredQuery: {
+      from: [{ collectionId: 'habits', allDescendants: true }],
+      where: {
+        compositeFilter: {
+          op: 'AND',
+          filters: [
+            {
+              fieldFilter: {
+                field: { fieldPath: 'sharedEmails' },
+                op: 'ARRAY_CONTAINS',
+                value: { stringValue: normalized }
+              }
+            },
+            {
+              fieldFilter: {
+                field: { fieldPath: 'archived' },
+                op: 'EQUAL',
+                value: { booleanValue: false }
+              }
+            }
+          ]
+        }
+      }
+    }
+  });
+}
+
+function parseSharedFirestoreHabits(responseText, evalDate, currentUserId, currentUserEmail, usedIdsMap) {
+  var normalizedEmail = String(currentUserEmail || '').trim().toLowerCase();
+  if (!normalizedEmail) return [];
+
+  var data = JSON.parse(responseText);
+  var docs = extractDocuments(data);
+  var dateToEval = evalDate || new Date();
+  var takenIds = usedIdsMap || {};
+  var sharedList = [];
+
+  for (var i = 0; i < docs.length; i++) {
+    var fields = docs[i].fields || {};
+    var isArchived = fields.archived && fields.archived.booleanValue;
+    if (isArchived) continue;
+
+    if (fields.derivedFrom && fields.derivedFrom.stringValue) continue;
+
+    var ids = extractOwnerAndHabitId(docs[i].name || '');
+    if (!ids.ownerId || !ids.habitId || ids.ownerId === currentUserId) continue;
+
+    var shareMap = (fields.sharedWith && fields.sharedWith.mapValue && fields.sharedWith.mapValue.fields)
+      ? fields.sharedWith.mapValue.fields
+      : null;
+    if (!shareMap || !shareMap[normalizedEmail] ||
+        !shareMap[normalizedEmail].mapValue || !shareMap[normalizedEmail].mapValue.fields) {
+      continue;
+    }
+
+    var acceptedVals = (fields.acceptedEmails && fields.acceptedEmails.arrayValue &&
+                        fields.acceptedEmails.arrayValue.values)
+      ? fields.acceptedEmails.arrayValue.values
+      : [];
+    var isAccepted = false;
+    for (var a = 0; a < acceptedVals.length; a++) {
+      if (acceptedVals[a] && acceptedVals[a].stringValue &&
+          acceptedVals[a].stringValue.trim().toLowerCase() === normalizedEmail) {
+        isAccepted = true;
+        break;
+      }
+    }
+    if (!isAccepted) continue;
+
+    var entryFields = shareMap[normalizedEmail].mapValue.fields;
+    var role = entryFields.role ? entryFields.role.stringValue : 'view';
+    var isReadOnly = (role !== 'complete');
+
+    var title = fields.title ? fields.title.stringValue : 'Habit';
+    var rawType = fields.type ? fields.type.stringValue : 'daily';
+    var typeNum = (rawType === 'weekly') ? 1 : ((rawType === 'monthly') ? 2 : 0);
+    var targetCount = fields.targetCount
+      ? parseInt(fields.targetCount.integerValue || fields.targetCount.doubleValue || 1, 10)
+      : 1;
+
+    var increments = '1';
+    if (fields.increments && fields.increments.arrayValue && fields.increments.arrayValue.values) {
+      var incArr = fields.increments.arrayValue.values.map(function (v) {
+        return v.integerValue || v.stringValue || '1';
+      });
+      increments = incArr.join(',');
+    }
+
+    var periodKey = getPeriodKey(dateToEval, typeNum);
+    var curVal = 0;
+    var isComp = false;
+    if (fields.logs && fields.logs.mapValue && fields.logs.mapValue.fields &&
+        fields.logs.mapValue.fields[periodKey] &&
+        fields.logs.mapValue.fields[periodKey].mapValue &&
+        fields.logs.mapValue.fields[periodKey].mapValue.fields) {
+      var lf = fields.logs.mapValue.fields[periodKey].mapValue.fields;
+      curVal = parseInt((lf.value && (lf.value.integerValue || lf.value.doubleValue)) || 0, 10);
+      isComp = !!(lf.completed && lf.completed.booleanValue);
+    }
+
+    var watchId = ids.habitId;
+    if (takenIds[watchId] || watchId.length >= 36) {
+      watchId = ('s' + i + '_' + ids.habitId).substring(0, 35);
+    }
+    takenIds[watchId] = true;
+
+    var ownerEmail = (fields.ownerEmail && fields.ownerEmail.stringValue)
+      ? fields.ownerEmail.stringValue
+      : '';
+
+    sharedList.push({
+      id: watchId,
+      realHabitId: ids.habitId,
+      ownerId: ids.ownerId,
+      title: title,
+      type: typeNum,
+      target: targetCount,
+      value: curVal,
+      completed: isComp ? 1 : 0,
+      derived: 0,
+      shared: 1,
+      anyShared: 1,
+      readOnly: isReadOnly ? 1 : 0,
+      owner: shortOwnerFromEmail(ownerEmail),
+      increments: increments
+    });
+  }
+
+  sharedList.sort(function (a, b) {
+    return a.title.localeCompare(b.title);
+  });
+
+  return sharedList;
+}
+
+function buildLogCommitBody(docResourceName, periodKey, value, targetCount, userEmail, precondition) {
+  var quotedKey = '`' + String(periodKey).replace(/`/g, '') + '`';
+  var normalizedEmail = String(userEmail || '').trim().toLowerCase();
+  var logFields = {
+    value: { integerValue: String(value) },
+    completed: { booleanValue: value >= targetCount }
+  };
+  if (normalizedEmail) {
+    logFields.updatedBy = { stringValue: normalizedEmail };
+  }
+
+  var logMapFields = {};
+  logMapFields[periodKey] = {
+    mapValue: {
+      fields: logFields
+    }
+  };
+
+  return JSON.stringify({
+    writes: [
+      {
+        update: {
+          name: docResourceName,
+          fields: {
+            lastLogKey: { stringValue: periodKey },
+            logs: {
+              mapValue: {
+                fields: logMapFields
+              }
+            }
+          }
+        },
+        updateMask: {
+          fieldPaths: ['lastLogKey', 'logs.' + quotedKey]
+        },
+        updateTransforms: [
+          {
+            fieldPath: 'logs.' + quotedKey + '.updatedAt',
+            setToServerValue: 'REQUEST_TIME'
+          }
+        ],
+        currentDocument: precondition || { exists: true }
+      }
+    ]
+  });
+}
+
+function computeTransactionalIncrement(docResponseText, periodKey, delta, fallbackTarget) {
+  var doc = JSON.parse(docResponseText);
+  if (!doc || !doc.updateTime) {
+    throw new Error('Missing document updateTime');
+  }
+
+  var fields = doc.fields || {};
+  var rawTarget = fields.targetCount
+    ? parseInt(fields.targetCount.integerValue || fields.targetCount.doubleValue || 0, 10)
+    : 0;
+  var effectiveTarget = rawTarget > 0 ? rawTarget : (fallbackTarget || 1);
+
+  var currentVal = 0;
+  if (fields.logs && fields.logs.mapValue && fields.logs.mapValue.fields &&
+      fields.logs.mapValue.fields[periodKey] &&
+      fields.logs.mapValue.fields[periodKey].mapValue &&
+      fields.logs.mapValue.fields[periodKey].mapValue.fields) {
+    var lf = fields.logs.mapValue.fields[periodKey].mapValue.fields;
+    currentVal = parseInt((lf.value && (lf.value.integerValue || lf.value.doubleValue)) || 0, 10);
+  }
+
+  var nextVal = Math.max(0, currentVal + delta);
+  return {
+    nextVal: nextVal,
+    targetCount: effectiveTarget,
+    updateTime: doc.updateTime
+  };
+}
+
 function decodeBase64(input) {
   var chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=';
   var str = String(input || '').replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/');
+  while (str.length % 4 !== 0) {
+    str += '=';
+  }
   var output = '';
   var i = 0;
 
@@ -300,6 +555,21 @@ function decodeBase64(input) {
   }
 
   return output;
+}
+
+function extractEmailFromIdToken(idToken) {
+  if (!idToken || typeof idToken !== 'string') return '';
+  var parts = idToken.split('.');
+  if (parts.length < 2 || !parts[1]) return '';
+  try {
+    var payload = JSON.parse(decodeBase64(parts[1]));
+    if (payload && typeof payload.email === 'string') {
+      return payload.email.trim().toLowerCase();
+    }
+  } catch (e) {
+    // Ignore malformed JWT
+  }
+  return '';
 }
 
 function parseSyncToken(rawInput) {
@@ -341,6 +611,13 @@ module.exports = {
   computeDerivedLog: computeDerivedLog,
   sortHabitsWithDerivedBelow: sortHabitsWithDerivedBelow,
   parseFirestoreHabits: parseFirestoreHabits,
+  parseSharedFirestoreHabits: parseSharedFirestoreHabits,
+  buildSharedHabitsQueryBody: buildSharedHabitsQueryBody,
+  buildLogCommitBody: buildLogCommitBody,
+  computeTransactionalIncrement: computeTransactionalIncrement,
+  extractOwnerAndHabitId: extractOwnerAndHabitId,
+  extractEmailFromIdToken: extractEmailFromIdToken,
+  shortOwnerFromEmail: shortOwnerFromEmail,
   decodeBase64: decodeBase64,
   parseSyncToken: parseSyncToken,
   parseTimeParts: parseTimeParts
