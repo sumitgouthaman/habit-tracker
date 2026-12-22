@@ -18,44 +18,177 @@ service cloud.firestore {
     //   - logs: map (optional)
     //   - increments: list (optional, <= 10 items)
     //   - frequency: string (optional, <= 30 chars)
-    //   - derivedFrom: string (optional, <= 64 chars)
+    //   - derivedFrom: string (optional, <= 64 chars; mutually exclusive with sharing)
+    //   - ownerEmail: string (optional, <= 254 chars)
+    //   - sharedEmails: list<string> (optional, <= 20 items)
+    //   - acceptedEmails: list<string> (optional, <= 20 items, subset of sharedEmails; owners cannot add entries)
+    //   - sharedWith: map<email, { role: 'view' | 'complete' }> (optional, <= 20 entries)
+    //   - lastLogKey: string (optional, 7..10 chars; required on collaborator log updates)
     //
     // ===============================================================
 
+    function hasVerifiedEmail() {
+      return request.auth != null &&
+             request.auth.token.email is string &&
+             request.auth.token.email_verified == true;
+    }
+
+    function callerEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    function isAllowedUser() {
+      // Allowlist of emails. If empty, all users are allowed.
+      let allowedEmails = [];
+      return allowedEmails.size() == 0 || (hasVerifiedEmail() && request.auth.token.email in allowedEmails);
+    }
+
+    function isSharedRecipient(habitData) {
+      return hasVerifiedEmail() &&
+             callerEmail() in habitData.sharedEmails;
+    }
+
     function isValidHabit(habitId) {
       let habit = request.resource.data;
-      return habit.keys().hasOnly(['id', 'title', 'type', 'targetCount', 'createdAt', 'archived', 'logs', 'increments', 'frequency', 'derivedFrom']) &&
+      let hasDerived = habit.keys().hasAny(['derivedFrom']);
+      let hasShares = (habit.keys().hasAny(['sharedEmails']) && habit.sharedEmails.size() > 0) ||
+                      (habit.keys().hasAny(['acceptedEmails']) && habit.acceptedEmails.size() > 0) ||
+                      (habit.keys().hasAny(['sharedWith']) && habit.sharedWith.size() > 0);
+      return habit.keys().hasOnly([
+               'id', 'title', 'type', 'targetCount', 'createdAt', 'archived',
+               'logs', 'increments', 'frequency', 'derivedFrom',
+               'ownerEmail', 'sharedEmails', 'acceptedEmails', 'sharedWith', 'lastLogKey'
+             ]) &&
              // String Constraints
              habit.title is string && habit.title.size() > 0 && habit.title.size() <= 60 &&
              habit.type is string && (habit.type == 'daily' || habit.type == 'weekly' || habit.type == 'monthly') &&
              habit.id is string && habit.id == habitId &&
              // Optional Strings
              ( !habit.keys().hasAny(['frequency']) || (habit.frequency is string && habit.frequency.size() <= 30) ) &&
+             ( !habit.keys().hasAny(['ownerEmail']) || (habit.ownerEmail is string && habit.ownerEmail.size() <= 254) ) &&
+             ( !habit.keys().hasAny(['lastLogKey']) || (habit.lastLogKey is string && habit.lastLogKey.size() >= 7 && habit.lastLogKey.size() <= 10) ) &&
              // Optional Arrays
              ( !habit.keys().hasAny(['increments']) || (habit.increments is list && habit.increments.size() <= 10) ) &&
-             // Optional derivedFrom
-             ( !habit.keys().hasAny(['derivedFrom']) || (habit.derivedFrom is string && habit.derivedFrom.size() <= 64) ) &&
+             ( !habit.keys().hasAny(['sharedEmails']) || (habit.sharedEmails is list && habit.sharedEmails.size() <= 20) ) &&
+             ( !habit.keys().hasAny(['acceptedEmails']) || (habit.acceptedEmails is list && habit.acceptedEmails.size() <= 20) ) &&
+             habit.get('acceptedEmails', []).removeAll(habit.get('sharedEmails', [])).size() == 0 &&
+             // Optional Maps
+             ( !habit.keys().hasAny(['sharedWith']) || (habit.sharedWith is map && habit.sharedWith.size() <= 20) ) &&
+             // Optional derivedFrom (derived habits cannot be shared)
+             ( !hasDerived || (habit.derivedFrom is string && habit.derivedFrom.size() <= 64) ) &&
+             !(hasDerived && hasShares) &&
              // Number Constraints
              habit.targetCount is number && habit.targetCount > 0 && habit.targetCount <= 100000 &&
              // Timestamp Constraints
              habit.createdAt is timestamp &&
              // Boolean Constraints
              habit.archived is bool &&
-             // Logs Constraints (New Schema)
+             // Logs Constraints
              ( !habit.keys().hasAny(['logs']) || habit.logs is map );
     }
 
-    function isAllowedUser() {
-      // Allowlist of emails. If empty, all users are allowed.
-      let allowedEmails = [];
-      return allowedEmails.size() == 0 || (request.auth.token.email_verified == true && request.auth.token.email in allowedEmails);
+    function isOwnerCreateValidAcceptState() {
+      return request.resource.data.get('acceptedEmails', []).size() == 0;
+    }
+
+    function isOwnerUpdateValidAcceptState() {
+      let oldAccepted = resource.data.get('acceptedEmails', []);
+      let newAccepted = request.resource.data.get('acceptedEmails', []);
+      return oldAccepted is list &&
+             newAccepted is list &&
+             newAccepted.size() <= oldAccepted.size() &&
+             newAccepted.removeAll(oldAccepted).size() == 0;
+    }
+
+    function isRecipientAccept() {
+      let email = callerEmail();
+      let oldAccepted = resource.data.get('acceptedEmails', []);
+      let newAccepted = request.resource.data.get('acceptedEmails', []);
+      return isSharedRecipient(resource.data) &&
+             'sharedWith' in resource.data &&
+             resource.data.sharedWith is map &&
+             email in resource.data.sharedWith &&
+             oldAccepted is list &&
+             !(email in oldAccepted) &&
+             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['acceptedEmails']) &&
+             newAccepted is list &&
+             newAccepted.size() <= 20 &&
+             newAccepted.size() == oldAccepted.size() + 1 &&
+             email in newAccepted &&
+             newAccepted.removeAll([email]) == oldAccepted;
+    }
+
+    function isRecipientLeave() {
+      let email = callerEmail();
+      let oldSharedWith = resource.data.get('sharedWith', {});
+      let newSharedWith = request.resource.data.get('sharedWith', {});
+      let oldAccepted = resource.data.get('acceptedEmails', []);
+      let newAccepted = request.resource.data.get('acceptedEmails', []);
+      return isSharedRecipient(resource.data) &&
+             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['sharedEmails', 'acceptedEmails', 'sharedWith']) &&
+             'sharedEmails' in request.resource.data &&
+             request.resource.data.sharedEmails is list &&
+             !(email in request.resource.data.sharedEmails) &&
+             request.resource.data.sharedEmails == resource.data.sharedEmails.removeAll([email]) &&
+             oldAccepted is list &&
+             newAccepted is list &&
+             !(email in newAccepted) &&
+             newAccepted == oldAccepted.removeAll([email]) &&
+             newSharedWith is map &&
+             !(email in newSharedWith) &&
+             newSharedWith.diff(oldSharedWith).affectedKeys().hasOnly([email]);
+    }
+
+    function isValidCollaboratorLogEntry(entry, targetCount, expectedEmail) {
+      return entry is map &&
+             entry.keys().hasOnly(['value', 'completed', 'updatedAt', 'updatedBy']) &&
+             entry.value is number && entry.value >= 0 && entry.value <= 1000000 &&
+             entry.completed is bool && entry.completed == (entry.value >= targetCount) &&
+             entry.updatedAt is timestamp && entry.updatedAt == request.time &&
+             entry.updatedBy is string && entry.updatedBy == expectedEmail;
+    }
+
+    function isCollaboratorLogUpdate() {
+      let email = callerEmail();
+      let accepted = resource.data.get('acceptedEmails', []);
+      let oldLogs = resource.data.get('logs', {});
+      let newLogs = request.resource.data.get('logs', {});
+      let key = request.resource.data.get('lastLogKey', '');
+      return isSharedRecipient(resource.data) &&
+             resource.data.archived == false &&
+             !('derivedFrom' in resource.data) &&
+             accepted is list &&
+             email in accepted &&
+             'sharedWith' in resource.data &&
+             resource.data.sharedWith is map &&
+             email in resource.data.sharedWith &&
+             resource.data.sharedWith[email] is map &&
+             resource.data.sharedWith[email].role == 'complete' &&
+             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['logs', 'lastLogKey']) &&
+             key is string && key.size() >= 7 && key.size() <= 10 &&
+             newLogs is map &&
+             key in newLogs &&
+             newLogs.diff(oldLogs).affectedKeys().hasOnly([key]) &&
+             isValidCollaboratorLogEntry(newLogs[key], resource.data.targetCount, email);
+    }
+
+    // Collection-group read rule for incoming shared habits
+    match /{path=**}/habits/{habitId} {
+      allow read: if isAllowedUser() && isSharedRecipient(resource.data);
     }
 
     match /users/{userId} {
       match /habits/{habitId} {
         allow read: if request.auth != null && request.auth.uid == userId && isAllowedUser();
-        allow create: if request.auth != null && request.auth.uid == userId && isAllowedUser() && isValidHabit(habitId);
-        allow update: if request.auth != null && request.auth.uid == userId && isAllowedUser() && isValidHabit(habitId);
+        allow create: if request.auth != null && request.auth.uid == userId && isAllowedUser() && isValidHabit(habitId) && isOwnerCreateValidAcceptState();
+        allow update: if isAllowedUser() && (
+                        (request.auth != null && request.auth.uid == userId && isValidHabit(habitId) && isOwnerUpdateValidAcceptState()) ||
+                        (request.auth != null && request.auth.uid != userId && (
+                          isRecipientAccept() ||
+                          isRecipientLeave() ||
+                          isCollaboratorLogUpdate()
+                        ))
+                      );
         allow delete: if request.auth != null && request.auth.uid == userId && isAllowedUser();
       }
     }

@@ -1,4 +1,5 @@
 import { getPeriodKey } from "../utils/habitUtils.js";
+import { decorateOwnHabit } from "../utils/sharingUtils.js";
 
 const STORAGE_KEY = "habitTracker_habits";
 const GUEST_MODE_KEY = "habitTracker_guestMode";
@@ -77,7 +78,7 @@ export async function createHabit(habitData) {
 
 export async function getUserHabits() {
     const habits = getStoredHabits();
-    return habits.filter(h => !h.archived);
+    return habits.filter(h => !h.archived).map(h => decorateOwnHabit(h, 'local'));
 }
 
 export async function getAllHabits() {
@@ -86,13 +87,13 @@ export async function getAllHabits() {
 
 export function subscribeToHabits(callback) {
     // Initial call with current data
-    const initialHabits = getStoredHabits().filter(h => !h.archived);
+    const initialHabits = getStoredHabits().filter(h => !h.archived).map(h => decorateOwnHabit(h, 'local'));
     // Use setTimeout to make this async-like
     setTimeout(() => callback(initialHabits), 0);
 
     // Listen for changes from same tab
     const handleLocalChange = (e) => {
-        const habits = e.detail.filter(h => !h.archived);
+        const habits = e.detail.filter(h => !h.archived).map(h => decorateOwnHabit(h, 'local'));
         callback(habits);
     };
 
@@ -101,7 +102,7 @@ export function subscribeToHabits(callback) {
         if (e.key === STORAGE_KEY) {
             try {
                 const habits = e.newValue ? JSON.parse(e.newValue) : [];
-                callback(habits.filter(h => !h.archived));
+                callback(habits.filter(h => !h.archived).map(h => decorateOwnHabit(h, 'local')));
             } catch (err) {
                 console.error("Error parsing storage event:", err);
             }
@@ -159,6 +160,18 @@ export async function updateLog(habitId, date, value, targetCount, type = 'daily
         habits[index] = habit;
         setStoredHabits(habits);
     }
+}
+
+export async function incrementLog(habitId, date, delta, targetCount, type = 'daily') {
+    const periodKey = date instanceof Date ? getPeriodKey(date, type) : date;
+    const habits = getStoredHabits();
+    const index = habits.findIndex(h => h.id === habitId);
+    if (index === -1) return 0;
+
+    const currentVal = habits[index].logs?.[periodKey]?.value || 0;
+    const nextVal = Math.max(0, currentVal + delta);
+    await updateLog(habitId, date, nextVal, targetCount, type);
+    return nextVal;
 }
 
 // --- Data Management ---

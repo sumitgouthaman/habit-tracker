@@ -1,13 +1,20 @@
-import { Check, Clock, Link } from 'lucide-react';
+import { Check, Clock, Link, Users, Eye } from 'lucide-react';
 import { useHabits } from '../context/HabitContext';
 import { useState, useEffect, useRef } from 'react';
 import { differenceInHours, differenceInMinutes, endOfDay, isToday } from 'date-fns';
 import { EVENING_WARNING_HOUR, STREAK_MILESTONES } from '../lib/constants';
 import { calculateStreak } from '../utils/habitUtils';
+import { formatEmailShort } from '../utils/sharingUtils';
 import ConfettiCelebration from './ConfettiCelebration';
 
 export default function HabitCard({ habit, log, date, onClick, isDerived }) {
     const { storage } = useHabits();
+
+    const isSharedWithMe = Boolean(habit.isSharedWithMe);
+    const isReadOnlyShared = isSharedWithMe && habit.myRole !== 'complete';
+    const isLocked = Boolean(isDerived) || isReadOnlyShared;
+    const isSharedOut = !isSharedWithMe && Array.isArray(habit.sharedEmails) && habit.sharedEmails.length > 0;
+    const isAnyShared = isSharedWithMe || isSharedOut;
 
     // Optimistic UI override tied to the current log reference (resets automatically when log updates)
     const [optimistic, setOptimistic] = useState(null);
@@ -36,20 +43,16 @@ export default function HabitCard({ habit, log, date, onClick, isDerived }) {
 
     // Save to database - called directly on user action
     const saveUpdate = (newValue) => {
-        storage.updateLog(habit.id, date, newValue, target, habit.type).catch(err => {
+        storage.updateLog(habit.id, date, newValue, target, habit.type, { ownerId: habit.ownerId }).catch(err => {
             console.error("Failed to update log:", err);
         });
     };
 
-    const handleUpdate = (rawNewValue) => {
-        const newValue = rawNewValue < 0 ? 0 : rawNewValue;
+    const triggerAnimations = (newValue) => {
         const prevCompleted = currentValue >= target;
         const nextCompleted = newValue >= target;
         const prevMultiplierLevel = Math.floor(currentValue / target);
         const nextMultiplierLevel = Math.floor(newValue / target);
-
-        setOptimistic({ logRef: log, value: newValue });
-        saveUpdate(newValue);
 
         if (nextMultiplierLevel > prevMultiplierLevel && nextMultiplierLevel >= 2) {
             setIsMultiplierAnimating(true);
@@ -57,7 +60,7 @@ export default function HabitCard({ habit, log, date, onClick, isDerived }) {
             multiplierTimerRef.current = setTimeout(() => setIsMultiplierAnimating(false), 600);
         }
 
-        if (habit.type === 'daily' && isToday(date) && nextCompleted && !prevCompleted) {
+        if (!isSharedWithMe && habit.type === 'daily' && isToday(date) && nextCompleted && !prevCompleted) {
             const newStreak = calculateStreak(habit, true);
             if (STREAK_MILESTONES.includes(newStreak)) {
                 setCelebratingMilestone(newStreak);
@@ -65,11 +68,41 @@ export default function HabitCard({ habit, log, date, onClick, isDerived }) {
         }
     };
 
-    // Time remaining warning for incomplete daily habits after 9pm
+    const handleUpdate = (rawNewValue) => {
+        if (isLocked) return;
+        const newValue = rawNewValue < 0 ? 0 : rawNewValue;
+        setOptimistic({ logRef: log, value: newValue });
+        saveUpdate(newValue);
+        triggerAnimations(newValue);
+    };
+
+    const handleIncrement = (delta) => {
+        if (isLocked) return;
+        const newValue = Math.max(0, currentValue + delta);
+        setOptimistic({ logRef: log, value: newValue });
+        triggerAnimations(newValue);
+
+        const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+        if (isAnyShared && isOnline && storage.incrementLog) {
+            storage.incrementLog(habit.id, date, delta, target, habit.type, { ownerId: habit.ownerId }).catch(err => {
+                if (err?.code === 'permission-denied' || err?.code === 'not-found' || err?.message === 'Habit not found.') {
+                    console.error("Failed transactional increment:", err);
+                    setOptimistic(null);
+                    return;
+                }
+                console.error("Failed transactional increment, falling back to direct update:", err);
+                saveUpdate(newValue);
+            });
+        } else {
+            saveUpdate(newValue);
+        }
+    };
+
+    // Time remaining warning for incomplete personal daily habits after 9pm
     const now = new Date();
     const currentHour = now.getHours();
     const isEvening = currentHour >= EVENING_WARNING_HOUR;
-    const showTimeWarning = habit.type === 'daily' && !isCompleted && isEvening && isToday(date);
+    const showTimeWarning = !isSharedWithMe && habit.type === 'daily' && !isCompleted && isEvening && isToday(date);
 
     let hoursRemaining = 0;
     let minutesRemaining = 0;
@@ -134,6 +167,40 @@ export default function HabitCard({ habit, log, date, onClick, isDerived }) {
                                     auto
                                 </span>
                             )}
+                            {isSharedWithMe && (
+                                <span style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: '4px',
+                                    background: isReadOnlyShared ? 'rgba(148, 163, 184, 0.15)' : 'rgba(56, 189, 248, 0.15)',
+                                    color: isReadOnlyShared ? '#cbd5e1' : '#7dd3fc',
+                                    fontSize: '0.7rem',
+                                    fontWeight: 600,
+                                    padding: '2px 6px',
+                                    borderRadius: '4px',
+                                    border: isReadOnlyShared ? '1px solid rgba(148, 163, 184, 0.3)' : '1px solid rgba(56, 189, 248, 0.3)'
+                                }}>
+                                    {isReadOnlyShared ? <Eye size={10} /> : <Users size={10} />}
+                                    {formatEmailShort(habit.ownerEmail)}{isReadOnlyShared ? ' • view' : ''}
+                                </span>
+                            )}
+                            {isSharedOut && (
+                                <span style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: '3px',
+                                    background: 'rgba(56, 189, 248, 0.12)',
+                                    color: '#7dd3fc',
+                                    fontSize: '0.7rem',
+                                    fontWeight: 600,
+                                    padding: '2px 6px',
+                                    borderRadius: '4px',
+                                    border: '1px solid rgba(56, 189, 248, 0.28)'
+                                }}>
+                                    <Users size={10} />
+                                    shared ({habit.sharedEmails.length})
+                                </span>
+                            )}
                             {isOverachieved && (
                                 <span style={{
                                     background: 'linear-gradient(135deg, #fbbf24, #f59e0b)',
@@ -171,7 +238,7 @@ export default function HabitCard({ habit, log, date, onClick, isDerived }) {
                     </div>
 
                     <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-                        {!isDerived && habit.targetCount === 1 && (
+                        {!isLocked && habit.targetCount === 1 && (
                             // Case 1: Binary Task (Checkmark)
                             <button
                                 onClick={(e) => { e.stopPropagation(); handleUpdate(isCompleted ? 0 : 1); }}
@@ -193,12 +260,12 @@ export default function HabitCard({ habit, log, date, onClick, isDerived }) {
                                 <Check size={24} strokeWidth={3} />
                             </button>
                         )}
-                        {!isDerived && habit.targetCount > 1 && (
+                        {!isLocked && habit.targetCount > 1 && (
                             // Case 2: Count Task (Increments)
                             (habit.increments && habit.increments.length > 0 ? habit.increments : [1]).map((inc, idx) => (
                                 <button
                                     key={idx}
-                                    onClick={(e) => { e.stopPropagation(); handleUpdate(currentValue + inc); }}
+                                    onClick={(e) => { e.stopPropagation(); handleIncrement(inc); }}
                                     style={{
                                         minWidth: '40px',
                                         height: '40px',
@@ -219,7 +286,7 @@ export default function HabitCard({ habit, log, date, onClick, isDerived }) {
                                 </button>
                             ))
                         )}
-                        {isDerived && isCompleted && (
+                        {isLocked && isCompleted && (
                             <div style={{
                                 width: '44px',
                                 height: '44px',

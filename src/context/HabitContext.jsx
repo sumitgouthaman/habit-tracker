@@ -11,10 +11,14 @@ export function HabitProvider({ children }) {
         loadedKey: null,
         error: null
     });
+    const [sharedState, setSharedState] = useState({
+        items: [],
+        loadedKey: null
+    });
 
     const storage = useMemo(() => {
-        return createStorageInterface(user?.uid);
-    }, [user?.uid]);
+        return createStorageInterface(user?.uid, user?.email);
+    }, [user?.uid, user?.email]);
 
     const activeKey = user ? user.uid : (isGuest ? "guest" : null);
 
@@ -22,10 +26,11 @@ export function HabitProvider({ children }) {
         if (!activeKey) return;
 
         let active = true;
-        let unsubscribe;
+        let unsubscribeOwn;
+        let unsubscribeShared;
 
         try {
-            unsubscribe = storage.subscribeToHabits((data) => {
+            unsubscribeOwn = storage.subscribeToHabits((data) => {
                 if (!active) return;
                 setSubscriptionState({
                     habits: data,
@@ -45,18 +50,58 @@ export function HabitProvider({ children }) {
             });
         }
 
+        try {
+            unsubscribeShared = storage.subscribeToSharedHabits(
+                (data) => {
+                    if (!active) return;
+                    setSharedState({
+                        items: data,
+                        loadedKey: activeKey
+                    });
+                },
+                () => {
+                    if (!active) return;
+                    setSharedState({
+                        items: [],
+                        loadedKey: activeKey
+                    });
+                }
+            );
+        } catch (err) {
+            console.warn("Error subscribing to shared habits:", err);
+        }
+
         return () => {
             active = false;
-            if (unsubscribe) unsubscribe();
+            if (unsubscribeOwn) unsubscribeOwn();
+            if (unsubscribeShared) unsubscribeShared();
         };
     }, [activeKey, storage]);
 
     const habits = activeKey ? subscriptionState.habits : [];
+    const incomingShared = useMemo(() => {
+        return activeKey && sharedState.loadedKey === activeKey ? sharedState.items : [];
+    }, [activeKey, sharedState]);
+
+    const sharedHabits = useMemo(() => {
+        return incomingShared
+            .filter(h => h.myShareStatus === 'accepted')
+            .sort((a, b) => (a.title || '').localeCompare(b.title || ''));
+    }, [incomingShared]);
+
+    const pendingInvites = useMemo(() => {
+        return incomingShared
+            .filter(h => h.myShareStatus === 'pending')
+            .sort((a, b) => (a.title || '').localeCompare(b.title || ''));
+    }, [incomingShared]);
+
     const loading = Boolean(activeKey) && subscriptionState.loadedKey !== activeKey;
     const error = activeKey ? subscriptionState.error : null;
 
     const value = {
         habits,
+        sharedHabits,
+        pendingInvites,
         loading,
         error,
         storage

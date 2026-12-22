@@ -154,10 +154,17 @@ static void menu_select_callback(MenuLayer *menu_layer, MenuIndex *cell_index, v
   int row = cell_index->row;
   if (row < 0 || row >= s_action_count || !s_habit) return;
 
+  int applied_delta = 0;
   if (s_actions[row].is_reset) {
     habit_model_reset_habit(s_habit);
   } else {
+    int prev_val = s_habit->current_value;
     habit_model_increment_habit(s_habit, s_actions[row].delta);
+    applied_delta = s_habit->current_value - prev_val;
+    if (applied_delta == 0) {
+      vibes_short_pulse();
+      return;
+    }
   }
 
   vibes_short_pulse();
@@ -165,7 +172,7 @@ static void menu_select_callback(MenuLayer *menu_layer, MenuIndex *cell_index, v
   // Send update to phone
   char period_key[PERIOD_KEY_LEN];
   habit_model_get_period_key(s_habit->type, habit_model_get_day_offset(), period_key, sizeof(period_key));
-  comm_send_update(s_habit, period_key);
+  comm_send_update(s_habit, period_key, applied_delta);
 
   // Redraw header & menu
   layer_mark_dirty(s_header_layer);

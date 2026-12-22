@@ -76,7 +76,7 @@ If you prefer using the Firebase Console:
 
 ### Security Rules
 The `firestore.rules` file in this directory contains the source of truth.
-It ensures users can ONLY access their own data path: `/users/{userId}/...`.
+It ensures users can access their own data path (`/users/{userId}/...`) as well as non-derived habits explicitly shared with their verified email address (`sharedEmails` / `sharedWith`), enforcing read-only vs. single-period log completion rules.
 
 ### Email Allowlist
 You can restrict access to specific email addresses by modifying the `allowedEmails` list in `firestore.rules` (inside the `isAllowedUser` function).
@@ -84,7 +84,7 @@ You can restrict access to specific email addresses by modifying the `allowedEma
 -   **Populated List**: Only users with emails in the list can access their data.
 
 ### Indexes
-Habit completion logs are embedded directly in each habit document under `users/{userId}/habits/{habitId}.logs`, so no composite indexes are currently required. Any future composite indexes can be defined in `firestore.indexes.json` and deployed with:
+Habit sharing uses a `COLLECTION_GROUP` composite index on `habits` (`sharedEmails` CONTAINS + `archived` ASCENDING), defined in `firestore.indexes.json`. Deploy index and rule changes together with:
 ```bash
-firebase deploy --only firestore:indexes
+firebase deploy --only firestore:rules,firestore:indexes
 ```

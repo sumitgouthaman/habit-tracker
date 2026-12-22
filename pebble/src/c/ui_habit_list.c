@@ -7,7 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#define NUM_SECTIONS 5
+#define NUM_SECTIONS 6
 
 static Window *s_main_window = NULL;
 static Layer *s_date_header_layer = NULL;
@@ -114,6 +114,7 @@ static void date_header_update_proc(Layer *layer, GContext *ctx) {
 
 typedef struct {
   HabitType type;
+  bool is_shared;
   bool is_nav;
   bool is_settings;
   int count;
@@ -122,6 +123,7 @@ typedef struct {
 static int get_sections(SectionInfo *sections) {
   if (s_is_loading) {
     if (sections) {
+      sections[0].is_shared = false;
       sections[0].is_nav = false;
       sections[0].is_settings = false;
       sections[0].count = 1;
@@ -131,6 +133,7 @@ static int get_sections(SectionInfo *sections) {
 
   if (habit_model_get_count() == 0) {
     if (sections) {
+      sections[0].is_shared = false;
       sections[0].is_nav = false;
       sections[0].is_settings = false;
       sections[0].count = 1;
@@ -143,6 +146,7 @@ static int get_sections(SectionInfo *sections) {
   if (daily > 0) {
     if (sections) {
       sections[num].type = HABIT_TYPE_DAILY;
+      sections[num].is_shared = false;
       sections[num].is_nav = false;
       sections[num].is_settings = false;
       sections[num].count = daily;
@@ -154,6 +158,7 @@ static int get_sections(SectionInfo *sections) {
   if (weekly > 0) {
     if (sections) {
       sections[num].type = HABIT_TYPE_WEEKLY;
+      sections[num].is_shared = false;
       sections[num].is_nav = false;
       sections[num].is_settings = false;
       sections[num].count = weekly;
@@ -165,6 +170,7 @@ static int get_sections(SectionInfo *sections) {
   if (monthly > 0) {
     if (sections) {
       sections[num].type = HABIT_TYPE_MONTHLY;
+      sections[num].is_shared = false;
       sections[num].is_nav = false;
       sections[num].is_settings = false;
       sections[num].count = monthly;
@@ -172,8 +178,21 @@ static int get_sections(SectionInfo *sections) {
     num++;
   }
 
+  int shared = habit_model_get_shared_count();
+  if (shared > 0) {
+    if (sections) {
+      sections[num].type = HABIT_TYPE_DAILY;
+      sections[num].is_shared = true;
+      sections[num].is_nav = false;
+      sections[num].is_settings = false;
+      sections[num].count = shared;
+    }
+    num++;
+  }
+
   // Nav section
   if (sections) {
+    sections[num].is_shared = false;
     sections[num].is_nav = true;
     sections[num].is_settings = false;
     sections[num].count = 2;
@@ -182,6 +201,7 @@ static int get_sections(SectionInfo *sections) {
 
   // Settings section
   if (sections) {
+    sections[num].is_shared = false;
     sections[num].is_nav = false;
     sections[num].is_settings = true;
     sections[num].count = 1;
@@ -232,6 +252,8 @@ static void menu_draw_header_callback(GContext *ctx, const Layer *cell_layer, ui
     title = "Date Navigation";
   } else if (sections[section_index].is_settings) {
     title = "Settings";
+  } else if (sections[section_index].is_shared) {
+    title = "Shared with Me";
   } else {
     switch (sections[section_index].type) {
       case HABIT_TYPE_DAILY:   title = "Daily Goals"; break;
@@ -386,21 +408,33 @@ static void draw_habit_row(GContext *ctx, const Layer *cell_layer, Habit *habit)
                      fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD),
                      title_rect, GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
 
-  // Progress text: e.g. "3 / 8"
-  char progress_buf[24];
-  snprintf(progress_buf, sizeof(progress_buf), "%d / %d", habit->current_value, habit->target_count);
+  bool has_mult_badge = (!habit->is_derived && !(habit->is_shared && habit->is_readonly) &&
+                         habit->target_count > 0 && habit->current_value >= habit->target_count * 2);
+  bool has_right_badge = habit->is_derived || (habit->is_shared && habit->is_readonly) || has_mult_badge;
+
+  // Progress text (+ owner label for shared habits)
+  char progress_buf[36];
+  if (habit->is_shared && habit->owner_label[0] != '\0') {
+    snprintf(progress_buf, sizeof(progress_buf), "%d/%d %s",
+             habit->current_value, habit->target_count, habit->owner_label);
+  } else {
+    snprintf(progress_buf, sizeof(progress_buf), "%d / %d",
+             habit->current_value, habit->target_count);
+  }
 
   GColor sub_color = is_highlighted ?
     PBL_IF_COLOR_ELSE(GColorWhite, GColorBlack) :
     PBL_IF_COLOR_ELSE(GColorLightGray, GColorWhite);
   graphics_context_set_text_color(ctx, sub_color);
-  GRect prog_rect = GRect(8, 24, 60, 18);
+  int prog_w = has_right_badge ? (bounds.size.w - 76) : (bounds.size.w - 42);
+  if (prog_w < 44) prog_w = 44;
+  GRect prog_rect = GRect(8, 24, prog_w, 18);
   graphics_draw_text(ctx, progress_buf,
                      fonts_get_system_font(FONT_KEY_GOTHIC_14),
                      prog_rect, GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
 
-  // Badges (auto or multiplier)
-  int badge_x = 68;
+  // Badges (auto, view, or multiplier)
+  int badge_x = bounds.size.w - 66;
   if (habit->is_derived) {
     graphics_context_set_fill_color(ctx, PBL_IF_COLOR_ELSE(GColorVividCerulean, is_highlighted ? GColorBlack : GColorWhite));
     graphics_fill_rect(ctx, GRect(badge_x, 26, 32, 13), 2, GCornersAll);
@@ -408,18 +442,24 @@ static void draw_habit_row(GContext *ctx, const Layer *cell_layer, Habit *habit)
     graphics_draw_text(ctx, "auto",
                        fonts_get_system_font(FONT_KEY_GOTHIC_14),
                        GRect(badge_x, 23, 32, 14), GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
-    badge_x += 36;
-  } else if (habit->target_count > 0 && habit->current_value >= habit->target_count * 2) {
+  } else if (habit->is_shared && habit->is_readonly) {
+    graphics_context_set_fill_color(ctx, PBL_IF_COLOR_ELSE(GColorLightGray, is_highlighted ? GColorBlack : GColorWhite));
+    graphics_fill_rect(ctx, GRect(badge_x, 26, 32, 13), 2, GCornersAll);
+    graphics_context_set_text_color(ctx, PBL_IF_COLOR_ELSE(GColorBlack, is_highlighted ? GColorWhite : GColorBlack));
+    graphics_draw_text(ctx, "view",
+                       fonts_get_system_font(FONT_KEY_GOTHIC_14),
+                       GRect(badge_x, 23, 32, 14), GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+  } else if (has_mult_badge) {
     int mult = habit->current_value / habit->target_count;
     char mult_buf[16];
     snprintf(mult_buf, sizeof(mult_buf), "%dx", mult);
+    int mult_x = bounds.size.w - 58;
     graphics_context_set_fill_color(ctx, PBL_IF_COLOR_ELSE(GColorChromeYellow, is_highlighted ? GColorBlack : GColorWhite));
-    graphics_fill_rect(ctx, GRect(badge_x, 26, 24, 13), 2, GCornersAll);
+    graphics_fill_rect(ctx, GRect(mult_x, 26, 24, 13), 2, GCornersAll);
     graphics_context_set_text_color(ctx, PBL_IF_COLOR_ELSE(GColorBlack, is_highlighted ? GColorWhite : GColorBlack));
     graphics_draw_text(ctx, mult_buf,
                        fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD),
-                       GRect(badge_x, 23, 24, 14), GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
-    badge_x += 28;
+                       GRect(mult_x, 23, 24, 14), GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
   }
 
   // Checkmark circle indicator on right
@@ -548,7 +588,9 @@ static void menu_draw_row_callback(GContext *ctx, const Layer *cell_layer, MenuI
     return;
   }
 
-  Habit *habit = habit_model_get_by_type_index(sections[cell_index->section].type, cell_index->row);
+  Habit *habit = sections[cell_index->section].is_shared
+    ? habit_model_get_shared_by_index(cell_index->row)
+    : habit_model_get_by_type_index(sections[cell_index->section].type, cell_index->row);
   if (habit) {
     draw_habit_row(ctx, cell_layer, habit);
   }
@@ -601,11 +643,13 @@ static void menu_select_callback(MenuLayer *menu_layer, MenuIndex *cell_index, v
     return;
   }
 
-  Habit *habit = habit_model_get_by_type_index(sections[cell_index->section].type, cell_index->row);
+  Habit *habit = sections[cell_index->section].is_shared
+    ? habit_model_get_shared_by_index(cell_index->row)
+    : habit_model_get_by_type_index(sections[cell_index->section].type, cell_index->row);
   if (!habit) return;
 
-  if (habit->is_derived) {
-    // Derived habits are read-only
+  if (habit->is_derived || habit->is_readonly) {
+    // Derived and view-only shared habits are read-only
     vibes_double_pulse();
     return;
   }
@@ -618,7 +662,7 @@ static void menu_select_callback(MenuLayer *menu_layer, MenuIndex *cell_index, v
     // Send update to phone
     char period_key[PERIOD_KEY_LEN];
     habit_model_get_period_key(habit->type, habit_model_get_day_offset(), period_key, sizeof(period_key));
-    comm_send_update(habit, period_key);
+    comm_send_update(habit, period_key, 0);
 
     menu_layer_reload_data(s_menu_layer);
   } else {

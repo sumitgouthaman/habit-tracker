@@ -7,19 +7,27 @@ import {
     addYears,
     subYears
 } from 'date-fns';
-import { ChevronLeft, ChevronRight, X, Edit, Check } from 'lucide-react';
-import { getEffectiveLogs, buildCalendarDays, buildPeriodItems } from '../utils/habitUtils';
+import { ChevronLeft, ChevronRight, X, Edit, Check, Share2, LogOut } from 'lucide-react';
+import { getEffectiveLogs, buildCalendarDays, buildPeriodItems, getPeriodKey } from '../utils/habitUtils';
 import { useHabits } from '../context/HabitContext';
 
-export default function HabitDetails({ habit, onClose, onEdit, onDayClick }) {
+export default function HabitDetails({ habit, onClose, onEdit, onShare, onLeave, onDayClick, selectedDate }) {
     const { habits } = useHabits();
-    const [viewDate, setViewDate] = useState(new Date());
+    const [viewDate, setViewDate] = useState(selectedDate || new Date());
+
+    const isSharedWithMe = Boolean(habit.isSharedWithMe);
+    const canShare = !isSharedWithMe && !habit.derivedFrom;
+    const canEdit = !isSharedWithMe || habit.myRole === 'complete';
+    const isAnyShared = isSharedWithMe || (Array.isArray(habit.sharedEmails) && habit.sharedEmails.length > 0);
 
     // For derived habits, use virtual logs computed from source habit
     const displayHabit = useMemo(() => {
         if (!habit.derivedFrom) return habit;
         return { ...habit, logs: getEffectiveLogs(habit, habits) };
     }, [habit, habits]);
+
+    const activePeriodKey = getPeriodKey(selectedDate || new Date(), habit.type);
+    const activePeriodUpdater = isAnyShared ? displayHabit.logs?.[activePeriodKey]?.updatedBy : null;
 
     // --- Navigation Helpers ---
     const handlePrev = () => {
@@ -90,24 +98,57 @@ export default function HabitDetails({ habit, onClose, onEdit, onDayClick }) {
                     display: 'flex',
                     alignItems: 'flex-start',
                     justifyContent: 'space-between',
+                    gap: '0.75rem',
                     background: 'rgba(255,255,255,0.02)'
                 }}>
-                    <div>
+                    <div style={{ minWidth: 0 }}>
                         <h2 style={{ fontSize: '1.5rem', fontWeight: 700, marginBottom: '0.25rem' }}>{habit.title}</h2>
-                        <div style={{ fontSize: '0.9rem', color: 'var(--color-text-dim)', display: 'flex', gap: '1rem' }}>
+                        <div style={{ fontSize: '0.9rem', color: 'var(--color-text-dim)', display: 'flex', gap: '1rem', flexWrap: 'wrap' }}>
                             <span>{habit.type.charAt(0).toUpperCase() + habit.type.slice(1)}</span>
                             <span>Target: {habit.targetCount}</span>
                         </div>
+                        {isSharedWithMe && (
+                            <div style={{ fontSize: '0.8rem', color: '#7dd3fc', marginTop: '0.35rem' }}>
+                                Shared by {habit.ownerEmail || 'owner'} • {habit.myRole === 'complete' ? 'Can complete' : 'View only'}
+                            </div>
+                        )}
+                        {activePeriodUpdater && (
+                            <div style={{ fontSize: '0.78rem', color: 'var(--color-text-dim)', marginTop: '0.25rem' }}>
+                                Last updated by {activePeriodUpdater}
+                            </div>
+                        )}
                     </div>
-                    <div style={{ display: 'flex', gap: '0.5rem' }}>
-                        <button
-                            className="btn-secondary"
-                            onClick={() => onEdit(habit)}
-                            title="Edit Habit"
-                            style={{ padding: '0.5rem' }}
-                        >
-                            <Edit size={20} />
-                        </button>
+                    <div style={{ display: 'flex', gap: '0.5rem', flexShrink: 0 }}>
+                        {canShare && onShare && (
+                            <button
+                                className="btn-secondary"
+                                onClick={() => onShare(habit)}
+                                title="Share Habit"
+                                style={{ padding: '0.5rem' }}
+                            >
+                                <Share2 size={20} />
+                            </button>
+                        )}
+                        {canEdit && onEdit && (
+                            <button
+                                className="btn-secondary"
+                                onClick={() => onEdit(habit)}
+                                title={isSharedWithMe ? 'Edit Progress' : 'Edit Habit'}
+                                style={{ padding: '0.5rem' }}
+                            >
+                                <Edit size={20} />
+                            </button>
+                        )}
+                        {isSharedWithMe && onLeave && (
+                            <button
+                                className="btn-secondary"
+                                onClick={() => onLeave(habit)}
+                                title="Leave Shared Habit"
+                                style={{ padding: '0.5rem', borderColor: 'rgba(239, 68, 68, 0.5)', color: '#fca5a5' }}
+                            >
+                                <LogOut size={20} />
+                            </button>
+                        )}
                         <button
                             className="btn-secondary"
                             onClick={onClose}

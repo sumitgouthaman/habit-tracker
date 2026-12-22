@@ -6,18 +6,24 @@ import { useNavigate } from 'react-router-dom';
 import HabitCard from '../components/HabitCard';
 import NewHabitForm from '../components/NewHabitForm';
 import EditHabitForm from '../components/EditHabitForm';
+import EditSharedLogModal from '../components/EditSharedLogModal';
+import ShareHabitModal from '../components/ShareHabitModal';
+import SharedInvitesBanner from '../components/SharedInvitesBanner';
 import HabitDetails from '../components/HabitDetails';
 import { format, addDays, subDays, isSameDay } from 'date-fns';
 import { Plus, ChevronLeft, ChevronRight, Calendar, ChevronsRight, User } from 'lucide-react';
 import { getEffectiveLogs, sortHabitsWithDerivedBelow } from '../utils/habitUtils';
+import { getHabitKey } from '../utils/sharingUtils';
 
 export default function Dashboard() {
   const { user, loading: authLoading, isGuest } = useAuth();
   const navigate = useNavigate();
-  const { habits, loading: habitsLoading } = useHabits();
+  const { habits, sharedHabits, pendingInvites, loading: habitsLoading, storage } = useHabits();
   const [showProfileMenu, setShowProfileMenu] = useState(false);
   const [showNewHabitForm, setShowNewHabitForm] = useState(false);
   const [editingHabit, setEditingHabit] = useState(null);
+  const [editingSharedLogHabit, setEditingSharedLogHabit] = useState(null);
+  const [sharingHabit, setSharingHabit] = useState(null);
   const [selectedHabit, setSelectedHabit] = useState(null);
   const [currentDate, setCurrentDate] = useState(new Date());
   const [slideDirection, setSlideDirection] = useState('fade-in');
@@ -243,6 +249,8 @@ export default function Dashboard() {
         </div>
       </header>
 
+      <SharedInvitesBanner invites={pendingInvites} />
+
       <div key={currentDate.getTime()} className={slideDirection}>
       {/* Daily Habits */}
       <section style={{ marginBottom: '2rem' }}>
@@ -302,6 +310,25 @@ export default function Dashboard() {
           </section>
         )
       }
+
+      {/* Shared with Me */}
+      {
+        sharedHabits.length > 0 && (
+          <section style={{ marginBottom: '2rem' }}>
+            <h3 style={{ marginBottom: '1rem', opacity: 0.8 }}>Shared with Me</h3>
+            {sharedHabits.map(habit => (
+              <HabitCard
+                key={`${getHabitKey(habit)}-${format(currentDate, 'yyyy-MM-dd')}`}
+                habit={habit}
+                log={getHabitLogForView(habit)}
+                date={currentDate}
+                onClick={() => setSelectedHabit(habit)}
+                isDerived={false}
+              />
+            ))}
+          </section>
+        )
+      }
       </div>
 
       {/* Floating Action Button */}
@@ -349,15 +376,63 @@ export default function Dashboard() {
       }
 
       {
+        editingSharedLogHabit && (() => {
+          const liveShared = sharedHabits.find(h => getHabitKey(h) === getHabitKey(editingSharedLogHabit));
+          if (!liveShared) return null;
+          return (
+            <EditSharedLogModal
+              habit={liveShared}
+              log={getHabitLogForView(liveShared)}
+              date={currentDate}
+              onClose={() => setEditingSharedLogHabit(null)}
+            />
+          );
+        })()
+      }
+
+      {
+        sharingHabit && (() => {
+          const liveSharingHabit = habits.find(h => h.id === sharingHabit.id) || sharingHabit;
+          return (
+            <ShareHabitModal
+              habit={liveSharingHabit}
+              onClose={() => setSharingHabit(null)}
+            />
+          );
+        })()
+      }
+
+      {
         selectedHabit && (() => {
-          const liveSelectedHabit = habits.find(h => h.id === selectedHabit.id) || selectedHabit;
+          const allVisible = [...habits, ...sharedHabits];
+          const liveSelectedHabit = allVisible.find(h => getHabitKey(h) === getHabitKey(selectedHabit));
+          if (!liveSelectedHabit) return null;
           return (
             <HabitDetails
               habit={liveSelectedHabit}
+              selectedDate={currentDate}
               onClose={() => setSelectedHabit(null)}
               onEdit={(habit) => {
                 setSelectedHabit(null);
-                setEditingHabit(habit);
+                if (habit.isSharedWithMe) {
+                  setEditingSharedLogHabit(habit);
+                } else {
+                  setEditingHabit(habit);
+                }
+              }}
+              onShare={(habit) => {
+                setSelectedHabit(null);
+                setSharingHabit(habit);
+              }}
+              onLeave={async (habit) => {
+                if (!window.confirm(`Remove "${habit.title}" from your shared habits?`)) return;
+                try {
+                  await storage.leaveSharedHabit(habit.ownerId, habit.id);
+                  setSelectedHabit(null);
+                } catch (err) {
+                  console.error(err);
+                  alert('Failed to leave shared habit.');
+                }
               }}
               onDayClick={(date) => {
                 setCurrentDate(date);

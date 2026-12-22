@@ -67,3 +67,41 @@ export function sanitizeHabitForFirestore(rawHabit) {
 
     return sanitized;
 }
+
+/**
+ * Strips sharing ACLs and client-only metadata before exporting a portable JSON backup.
+ */
+export function stripSharingForExport(habit) {
+    if (!habit || typeof habit !== 'object') return habit;
+    const cleaned = {};
+    for (const field of ALLOWED_HABIT_FIELDS) {
+        if (habit[field] !== undefined) {
+            cleaned[field] = habit[field];
+        }
+    }
+    return cleaned;
+}
+
+/**
+ * Re-attaches live sharing ACL fields from an existing Firestore habit document when
+ * importing a backup over the same habit ID (unless the imported habit is derived).
+ */
+export function preserveExistingSharingOnImport(sanitizedHabit, existingHabit) {
+    if (!sanitizedHabit || !existingHabit || sanitizedHabit.derivedFrom) {
+        return sanitizedHabit;
+    }
+    const preserved = { ...sanitizedHabit };
+    if (Array.isArray(existingHabit.sharedEmails) && existingHabit.sharedEmails.length > 0) {
+        preserved.sharedEmails = existingHabit.sharedEmails;
+        if (Array.isArray(existingHabit.acceptedEmails)) {
+            preserved.acceptedEmails = existingHabit.acceptedEmails.filter(e => existingHabit.sharedEmails.includes(e));
+        }
+        if (existingHabit.sharedWith && typeof existingHabit.sharedWith === 'object') {
+            preserved.sharedWith = existingHabit.sharedWith;
+        }
+        if (typeof existingHabit.ownerEmail === 'string') {
+            preserved.ownerEmail = existingHabit.ownerEmail;
+        }
+    }
+    return preserved;
+}

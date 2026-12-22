@@ -30,6 +30,7 @@ typedef struct {
   char habit_id[HABIT_ID_MAX_LEN];
   int habit_value;
   int habit_target;
+  int habit_delta;
   HabitType habit_type;
   char period_key[PERIOD_KEY_LEN];
   bool rem_enabled;
@@ -87,6 +88,11 @@ static void enqueue_message(const PendingMessage *msg) {
       existing->habit_value = msg->habit_value;
       existing->habit_target = msg->habit_target;
       existing->habit_type = msg->habit_type;
+      if (msg->habit_delta == 0) {
+        existing->habit_delta = 0;
+      } else if (existing->habit_delta != 0) {
+        existing->habit_delta += msg->habit_delta;
+      }
       return;
     }
 
@@ -220,6 +226,22 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
       h.is_derived = (derived_tuple->value->int32 != 0);
     }
 
+    Tuple *shared_tuple = dict_find(iterator, MESSAGE_KEY_HabitShared);
+    if (shared_tuple) {
+      h.is_shared = (shared_tuple->value->int32 != 0);
+    }
+
+    Tuple *readonly_tuple = dict_find(iterator, MESSAGE_KEY_HabitReadOnly);
+    if (readonly_tuple) {
+      h.is_readonly = (readonly_tuple->value->int32 != 0);
+    }
+
+    Tuple *owner_tuple = dict_find(iterator, MESSAGE_KEY_HabitOwner);
+    if (owner_tuple && owner_tuple->type == TUPLE_CSTRING) {
+      strncpy(h.owner_label, owner_tuple->value->cstring, sizeof(h.owner_label) - 1);
+      h.owner_label[sizeof(h.owner_label) - 1] = '\0';
+    }
+
     Tuple *increments_tuple = dict_find(iterator, MESSAGE_KEY_HabitIncrements);
     if (increments_tuple && increments_tuple->type == TUPLE_CSTRING &&
         strlen(increments_tuple->value->cstring) > 0) {
@@ -320,6 +342,7 @@ static void attempt_send(void) {
       dict_write_int32(out_iter, MESSAGE_KEY_UpdateTarget, msg->habit_target);
       dict_write_int32(out_iter, MESSAGE_KEY_UpdateType, (int)msg->habit_type);
       dict_write_cstring(out_iter, MESSAGE_KEY_UpdatePeriodKey, msg->period_key);
+      dict_write_int32(out_iter, MESSAGE_KEY_UpdateDelta, msg->habit_delta);
       break;
     case PENDING_CHECK_REMINDER:
       dict_write_uint8(out_iter, MESSAGE_KEY_CheckReminder, 1);
@@ -406,7 +429,7 @@ void comm_request_sync(int day_offset) {
   enqueue_message(&msg);
 }
 
-void comm_send_update(const Habit* habit, const char* period_key) {
+void comm_send_update(const Habit* habit, const char* period_key, int delta) {
   if (!habit || !period_key) return;
   PendingMessage msg;
   memset(&msg, 0, sizeof(msg));
@@ -415,6 +438,7 @@ void comm_send_update(const Habit* habit, const char* period_key) {
   msg.habit_id[sizeof(msg.habit_id) - 1] = '\0';
   msg.habit_value = habit->current_value;
   msg.habit_target = habit->target_count;
+  msg.habit_delta = delta;
   msg.habit_type = habit->type;
   strncpy(msg.period_key, period_key, sizeof(msg.period_key) - 1);
   msg.period_key[sizeof(msg.period_key) - 1] = '\0';

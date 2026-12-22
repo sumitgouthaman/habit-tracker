@@ -136,9 +136,11 @@ fun HabitListScreen(
                     }
 
                     else -> {
-                        val daily = sortHabitsWithDerivedBelow(habits!!.filter { it.type == "daily" })
-                        val weekly = sortHabitsWithDerivedBelow(habits!!.filter { it.type == "weekly" })
-                        val monthly = sortHabitsWithDerivedBelow(habits!!.filter { it.type == "monthly" })
+                        val ownHabits = habits!!.filter { !it.isSharedWithMe }
+                        val sharedHabits = habits!!.filter { it.isSharedWithMe }
+                        val daily = sortHabitsWithDerivedBelow(ownHabits.filter { it.type == "daily" })
+                        val weekly = sortHabitsWithDerivedBelow(ownHabits.filter { it.type == "weekly" })
+                        val monthly = sortHabitsWithDerivedBelow(ownHabits.filter { it.type == "monthly" })
 
                         if (daily.isNotEmpty()) {
                             item {
@@ -149,7 +151,7 @@ fun HabitListScreen(
                                     transformation = SurfaceTransformation(transformationSpec),
                                 ) { Text("Daily Goals") }
                             }
-                            items(daily, key = { it.id }) { habit ->
+                            items(daily, key = { it.uniqueKey }) { habit ->
                                 HabitCard(
                                     habit = habit,
                                     date = currentDate,
@@ -172,7 +174,7 @@ fun HabitListScreen(
                                     transformation = SurfaceTransformation(transformationSpec),
                                 ) { Text("Weekly Goals") }
                             }
-                            items(weekly, key = { it.id }) { habit ->
+                            items(weekly, key = { it.uniqueKey }) { habit ->
                                 HabitCard(
                                     habit = habit,
                                     date = currentDate,
@@ -195,7 +197,30 @@ fun HabitListScreen(
                                     transformation = SurfaceTransformation(transformationSpec),
                                 ) { Text("Monthly Goals") }
                             }
-                            items(monthly, key = { it.id }) { habit ->
+                            items(monthly, key = { it.uniqueKey }) { habit ->
+                                HabitCard(
+                                    habit = habit,
+                                    date = currentDate,
+                                    onToggle = { viewModel.onHabitToggle(habit, currentDate) },
+                                    onIncrement = { amount -> viewModel.onHabitIncrement(habit, amount, currentDate) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .transformedHeight(this, transformationSpec),
+                                    transformation = SurfaceTransformation(transformationSpec),
+                                )
+                            }
+                        }
+
+                        if (sharedHabits.isNotEmpty()) {
+                            item {
+                                ListHeader(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .transformedHeight(this, transformationSpec),
+                                    transformation = SurfaceTransformation(transformationSpec),
+                                ) { Text("Shared with Me") }
+                            }
+                            items(sharedHabits, key = { it.uniqueKey }) { habit ->
                                 HabitCard(
                                     habit = habit,
                                     date = currentDate,
@@ -446,10 +471,11 @@ private fun HabitCard(
     transformation: SurfaceTransformation? = null,
 ) {
     val isDerived = habit.derivedFrom != null
+    val isReadOnly = habit.isReadOnly
     if (habit.targetCount == 1) {
-        BinaryHabitCard(habit, date, onToggle, modifier, transformation, isDerived)
+        BinaryHabitCard(habit, date, onToggle, modifier, transformation, isDerived, isReadOnly)
     } else {
-        CountHabitCard(habit, date, onIncrement, modifier, transformation, isDerived)
+        CountHabitCard(habit, date, onIncrement, modifier, transformation, isDerived, isReadOnly)
     }
 }
 
@@ -463,13 +489,14 @@ private fun BinaryHabitCard(
     modifier: Modifier = Modifier,
     transformation: SurfaceTransformation? = null,
     isDerived: Boolean = false,
+    isReadOnly: Boolean = false,
 ) {
     val key = getPeriodKey(date = date, type = habit.type)
     val currentValue = habit.logs[key]?.value ?: 0
     val isCompleted = habit.logs[key]?.completed == true
 
     Card(
-        onClick = { if (!isDerived) onToggle() },
+        onClick = { if (!isReadOnly) onToggle() },
         modifier = modifier,
         transformation = transformation,
         colors = CardDefaults.cardColors(
@@ -497,6 +524,12 @@ private fun BinaryHabitCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     if (isDerived) AutoBadge()
+                    if (habit.isSharedWithMe) {
+                        SharedBadge(
+                            ownerLabel = habit.ownerShortLabel,
+                            isViewOnly = habit.myRole != "complete"
+                        )
+                    }
                 }
             }
             CheckIndicator(isCompleted = isCompleted)
@@ -541,6 +574,7 @@ private fun CountHabitCard(
     modifier: Modifier = Modifier,
     transformation: SurfaceTransformation? = null,
     isDerived: Boolean = false,
+    isReadOnly: Boolean = false,
 ) {
     val key = getPeriodKey(date = date, type = habit.type)
     val currentValue = habit.logs[key]?.value ?: 0
@@ -585,6 +619,13 @@ private fun CountHabitCard(
                         Spacer(Modifier.width(4.dp))
                         AutoBadge()
                     }
+                    if (habit.isSharedWithMe) {
+                        Spacer(Modifier.width(4.dp))
+                        SharedBadge(
+                            ownerLabel = habit.ownerShortLabel,
+                            isViewOnly = habit.myRole != "complete"
+                        )
+                    }
                     if (multiplier >= 2) {
                         Spacer(Modifier.width(6.dp))
                         Box(
@@ -608,7 +649,7 @@ private fun CountHabitCard(
             }
         }
 
-        if (!isDerived) {
+        if (!isReadOnly) {
             Spacer(Modifier.height(10.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -641,6 +682,29 @@ private fun AutoBadge() {
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.Medium,
             color = Color(0xFFA5B4FC),
+        )
+    }
+}
+
+/** Small badge shown on incoming shared habit cards. */
+@Composable
+private fun SharedBadge(ownerLabel: String, isViewOnly: Boolean) {
+    val label = if (isViewOnly) "$ownerLabel • view" else ownerLabel
+    val bgColor = if (isViewOnly) Color(0x2694A3B8) else Color(0x2638BDF8)
+    val textColor = if (isViewOnly) Color(0xFFCBD5E1) else Color(0xFF7DD3FC)
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(3.dp))
+            .background(bgColor)
+            .padding(horizontal = 4.dp, vertical = 1.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Medium,
+            color = textColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
